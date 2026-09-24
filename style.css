@@ -2280,6 +2280,11 @@ a {
         margin-bottom: 12px;
     }
 
+    .pdf-visual-grid.dual-tiles {
+        grid-template-columns: 1.2fr 0.9fr 0.9fr;
+        gap: 10px;
+    }
+
     .pdf-preview-box, .pdf-swatch-box {
         border: 1px solid #e2e8f0;
         border-radius: 6px;
@@ -2302,9 +2307,9 @@ a {
         border: 1px solid #cbd5e1;
     }
 
-    #pdf-swatch-img {
+    #pdf-swatch-img, #pdf-wall-swatch-img {
         width: 100%;
-        height: 110px;
+        height: 105px;
         object-fit: cover;
         border-radius: 4px;
         border: 1px solid #cbd5e1;
@@ -2405,4 +2410,226 @@ a {
         color: #4f46e5 !important;
     }
 }
+
+/* ============================================================
+   Pillar 2: 60-30-10 Palette & Style Packs
+   ============================================================ */
+.palette-swatches-grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 8px;
+    margin-bottom: 14px;
+}
+.palette-swatch-card {
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid var(--border-color);
+    border-radius: 8px;
+    padding: 8px;
+    text-align: center;
+    transition: all 0.2s ease;
+}
+.palette-swatch-card:hover {
+    border-color: var(--primary);
+    transform: translateY(-1px);
+}
+.palette-color-preview {
+    width: 100%;
+    height: 36px;
+    border-radius: 6px;
+    margin-bottom: 6px;
+    border: 1px solid rgba(255, 255, 255, 0.15);
+    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.25);
+}
+.palette-role-title {
+    font-size: 0.72rem;
+    font-weight: 700;
+    color: var(--text-main);
+}
+.palette-hex-val {
+    font-size: 0.68rem;
+    color: var(--text-muted);
+    font-family: monospace;
+}
+.palette-role-desc {
+    font-size: 0.65rem;
+    color: var(--text-muted);
+    margin-top: 2px;
+}
+
+.style-pack-card, .rec-palette-card {
+    background: rgba(255, 255, 255, 0.03);
+    border: 1px solid var(--border-color);
+    border-radius: 10px;
+    padding: 12px;
+    margin-bottom: 12px;
+    transition: all 0.2s ease;
+    cursor: pointer;
+}
+.style-pack-card:hover, .rec-palette-card:hover {
+    border-color: var(--primary);
+    background: rgba(99, 102, 241, 0.06);
+    transform: translateY(-2px);
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.2);
+}
+.style-card-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 6px;
+}
+.style-card-title {
+    font-size: 0.88rem;
+    font-weight: 700;
+    color: var(--text-main);
+}
+.style-card-badge {
+    font-size: 0.68rem;
+    font-weight: 600;
+    padding: 2px 7px;
+    border-radius: 4px;
+    background: rgba(99, 102, 241, 0.2);
+    color: #a5b4fc;
+}
+.style-card-desc {
+    font-size: 0.75rem;
+    color: var(--text-muted);
+    line-height: 1.35;
+    margin-bottom: 10px;
+}
+.style-swatches-row {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    margin-bottom: 10px;
+}
+.style-swatch-chip {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    background: rgba(0, 0, 0, 0.25);
+    border: 1px solid var(--border-color);
+    padding: 3px 8px;
+    border-radius: 6px;
+    font-size: 0.72rem;
+    color: var(--text-main);
+}
+.style-swatch-dot {
+    width: 14px;
+    height: 14px;
+    border-radius: 3px;
+    border: 1px solid rgba(255,255,255,0.2);
+}
+.style-card-btn {
+    width: 100%;
+    padding: 7px;
+    background: #4f46e5;
+    color: #fff;
+    border: none;
+    border-radius: 6px;
+    font-size: 0.78rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background 0.2s;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+}
+.style-card-btn:hover {
+    background: #4338ca;
+}
+
+/* ============================================================
+   Pillar 3: Contractor-Grade BOQ Engine
+   ============================================================ */
+.boq-stats-grid {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 8px;
+    margin-bottom: 14px;
+}
+.boq-stat-item {
+    background: rgba(255, 255, 255, 0.03);
+    border: 1px solid var(--border-color);
+    border-radius: 8px;
+    padding: 10px;
+}
+.boq-stat-label {
+    font-size: 0.70rem;
+    font-weight: 600;
+    color: var(--text-muted);
+    text-transform: uppercase;
+    letter-spacing: 0.3px;
+    margin-bottom: 3px;
+}
+.boq-stat-value {
+    font-size: 1.15rem;
+    font-weight: 700;
+    color: var(--text-main);
+}
+.boq-stat-sub {
+    font-size: 0.68rem;
+    color: var(--text-muted);
+    margin-top: 2px;
+}
+
+.boq-format-selector {
+    display: flex;
+    gap: 6px;
+    margin-bottom: 12px;
+}
+.boq-format-btn {
+    flex: 1;
+    padding: 6px 4px;
+    background: rgba(0, 0, 0, 0.25);
+    border: 1px solid var(--border-color);
+    border-radius: 6px;
+    color: var(--text-muted);
+    font-size: 0.72rem;
+    font-weight: 600;
+    cursor: pointer;
+    text-align: center;
+    transition: all 0.2s;
+}
+.boq-format-btn.active {
+    background: #6366f1;
+    color: #fff;
+    border-color: #6366f1;
+}
+
+.boq-summary-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.78rem;
+    margin-bottom: 14px;
+}
+.boq-summary-table td {
+    padding: 7px 4px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+    color: var(--text-main);
+}
+.boq-summary-table td:last-child {
+    text-align: right;
+    font-weight: 600;
+}
+.boq-summary-table tr.total-row td {
+    border-top: 2px solid #6366f1;
+    border-bottom: none;
+    font-size: 0.88rem;
+    font-weight: 700;
+    color: #818cf8;
+    padding-top: 10px;
+}
+
+.mat-spec-pill {
+    display: inline-block;
+    padding: 2px 6px;
+    background: rgba(99, 102, 241, 0.15);
+    color: #a5b4fc;
+    border-radius: 4px;
+    font-size: 0.65rem;
+    font-weight: 600;
+    margin-top: 3px;
+}
+
 

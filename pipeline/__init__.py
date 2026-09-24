@@ -16,6 +16,7 @@ from .perspective_engine import PerspectiveEngine
 from .lighting_engine import LightingEngine
 from .compositor import VisualizerCompositor
 from .wall_engine import WallEngine
+from .palette_service import PaletteService
 
 class RoomVisualizerPipeline:
     """
@@ -32,6 +33,7 @@ class RoomVisualizerPipeline:
         self.lighting_engine = LightingEngine()
         self.compositor = VisualizerCompositor()
         self.wall_engine = WallEngine()
+        self.palette_service = PaletteService()
 
     def process_room(self, image_bgr, tile_bgr=None, tile_config=None, wall_tile_bgr=None, wall_tile_config=None, generate_debug=False):
         """
@@ -99,7 +101,7 @@ class RoomVisualizerPipeline:
 
         # Stage 8: 3D Multi-Plane Wall Segmentation & Coordinated Room-Box Geometry
         clean_wall_mask = self.wall_engine.extract_wall_mask(seg_map, floor_mask=final_floor_mask, depth_map=depth_map, image_bgr=image_bgr)
-        room_box = self.perspective_engine.compute_room_box_geometry(floor_quad, clean_wall_mask, W, H)
+        room_box = self.perspective_engine.compute_room_box_geometry(floor_quad, clean_wall_mask, W, H, depth_map=depth_map, floor_mask=final_floor_mask, seg_map=seg_map)
         wall_planes = self.wall_engine.partition_wall_planes(clean_wall_mask, depth_map, W, H, floor_quad=floor_quad, room_box=room_box)
         wall_quads = [p["quad"] for p in wall_planes] if wall_planes else [room_box["back_wall_quad"]]
 
@@ -112,8 +114,10 @@ class RoomVisualizerPipeline:
             seg_map=seg_map
         )
 
-        # Room Dimension & Material Estimation
-        room_metrics = self.wall_engine.estimate_room_metrics(floor_quad, clean_wall_mask, W, H)
+        # Room Dimension & Material Estimation (Contractor-grade BOQ)
+        room_metrics = self.wall_engine.estimate_room_metrics(
+            floor_quad, clean_wall_mask, W, H, ppm=200.0, floor_mask=final_floor_mask, seg_map=seg_map
+        )
 
         # Determine target surfaces
         has_floor = (tile_bgr is not None and (tile_config or {}).get("target_surface", "floor") != "wall")
@@ -133,11 +137,27 @@ class RoomVisualizerPipeline:
         result_bgr = None
         composite_canvas = cleaned_image_bgr.copy()
 
-        # Extract Ambient Luminance & Contact Shadow Maps from Original Photo
-        lum_map = self.lighting_engine.extract_ambient_luminance(image_bgr)
+        # Extract Ambient Luminance & Advanced Directional / Contact Shadows from Original Photo
+        lum_map = self.lighting_engine.compute_advanced_floor_shadows(
+            room_bgr=image_bgr,
+            floor_mask=final_floor_mask,
+            seg_map=seg_map,
+            obstacle_mask=obstacle_mask,
+            wall_mask=clean_wall_mask
+        )
         contact_sh = self.lighting_engine.extract_contact_shadow(image_bgr)
-        floor_footprint = self.lighting_engine.extract_furniture_footprint(seg_map, final_floor_mask, is_wall=False, max_dist=12)
-        wall_footprint = self.lighting_engine.extract_furniture_footprint(seg_map, clean_wall_mask, is_wall=True, max_dist=10)
+        floor_footprint = self.lighting_engine.extract_furniture_footprint(seg_map, final_floor_mask, is_wall=False, max_dist=12, obstacle_mask=obstacle_mask)
+
+        corner_x_val = room_box.get("corner_x") if room_box else None
+        wall_lum_map = self.lighting_engine.compute_advanced_wall_shadows(
+            room_bgr=image_bgr,
+            wall_mask=clean_wall_mask,
+            seg_map=seg_map,
+            obstacle_mask=obstacle_mask,
+            floor_mask=final_floor_mask,
+            corner_x=corner_x_val
+        )
+        wall_footprint = self.lighting_engine.extract_furniture_footprint(seg_map, clean_wall_mask, is_wall=True, max_dist=10, obstacle_mask=obstacle_mask)
 
         # 1. Floor Surface Synthesis
         f_ppm = 200.0
@@ -169,7 +189,6 @@ class RoomVisualizerPipeline:
                 debug_stages["8_warped_flooring"] = warped_floor.copy()
 
             lighting_map = self.lighting_engine.extract_lighting_map(composite_canvas, final_floor_mask)
-            ao_map = self.lighting_engine.compute_contact_ao(final_floor_mask, obstacle_mask)
             specular_map = self.lighting_engine.extract_specular_map(composite_canvas, final_floor_mask)
 
             composite_canvas = self.compositor.composite(
@@ -179,12 +198,12 @@ class RoomVisualizerPipeline:
                 lighting_map=lighting_map,
                 shadow_strength=f_shadow,
                 finish=f_finish,
-                ao_map=ao_map,
+                ao_map=None,
                 fg_alpha=fg_alpha,
                 specular_map=specular_map,
                 luminance_map=lum_map,
-                contact_shadow_map=contact_sh,
-                contact_footprint=floor_footprint
+                contact_shadow_map=None,
+                contact_footprint=None
             )
             result_bgr = composite_canvas
 
@@ -227,9 +246,9 @@ class RoomVisualizerPipeline:
                     shadow_strength=w_shadow,
                     finish=w_finish,
                     fg_alpha=fg_alpha,
-                    luminance_map=lum_map,
-                    contact_shadow_map=contact_sh,
-                    contact_footprint=wall_footprint
+                    luminance_map=wall_lum_map,
+                    contact_shadow_map=None,
+                    contact_footprint=None
                 )
             result_bgr = composite_canvas
 

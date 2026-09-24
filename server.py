@@ -18,6 +18,11 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import JSONResponse
 
+from pipeline.compositor import apply_pbr_finish
+from pipeline.palette_service import PaletteService
+
+palette_service = PaletteService()
+
 app = FastAPI(title="AI Room Visualizer API", version="2.1.0")
 
 # Enable CORS
@@ -423,19 +428,6 @@ def estimate_area_sqft(
     }
 
 
-def estimate_room_dims_ft(floor_quad: list, W: int, H: int, ppm: float) -> list:
-    """Estimates physical room dimensions [width, depth] in feet."""
-    if not floor_quad or len(floor_quad) < 4:
-        return [14.0, 12.0]
-    fq = np.array(floor_quad, dtype=np.float32)
-    w_px = float((np.hypot(*(fq[1] - fq[0])) + np.hypot(*(fq[2] - fq[3]))) / 2.0)
-    d_px = float((np.hypot(*(fq[3] - fq[0])) + np.hypot(*(fq[2] - fq[1]))) / 2.0)
-    ppm_val = ppm if ppm > 1.0 else (W / 4.5)
-    w_ft = max(6.0, round((w_px / ppm_val) * 3.28084, 1))
-    d_ft = max(6.0, round((d_px / ppm_val) * 3.28084, 1))
-    return [w_ft, d_ft]
-
-
 def parse_grout_color(gc_str: str) -> tuple:
     """Parses hex color string into BGR tuple."""
     if not gc_str:
@@ -763,10 +755,15 @@ def apply_homography_warp(
     finish: str = "satin",
     feather_px: int = 3,
     fg_alpha: np.ndarray = None,
+    luminance_map: np.ndarray = None,
+    contact_shadow_map: np.ndarray = None,
+    contact_footprint: np.ndarray = None,
+    ao_map: np.ndarray = None,
 ) -> np.ndarray:
-    """Applies perspective homography warping, contact AO, specular reflection, and lighting modulation to floor surface."""
+    """Applies perspective homography warping, contact AO, object footprint shadows, specular reflection, and lighting modulation to floor surface."""
     H, W = room_bgr.shape[:2]
     ph, pw = tile_surface.shape[:2]
+    s_str = float(np.clip(shadow_strength, 0.0, 1.0))
 
     if not np.any(mask_u8 > 0):
         return room_bgr
@@ -781,45 +778,48 @@ def apply_homography_warp(
     warped = cv2.warpPerspective(tile_surface, M, (W, H), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT)
 
     # 2. Extract Room Macro Ambient Luminance Field (Stripping old tile seams & textures)
-    gray_u8 = cv2.cvtColor(room_bgr, cv2.COLOR_BGR2GRAY)
-    k_seam = max(9, int(W * 0.02) | 1)
-    elem = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k_seam, k_seam))
-    co = cv2.morphologyEx(gray_u8, cv2.MORPH_OPEN, elem)
-    co = cv2.morphologyEx(co, cv2.MORPH_CLOSE, elem)
-    lum_map = cv2.GaussianBlur(co.astype(np.float32) / 255.0, (0, 0), sigmaX=max(25.0, float(W) * 0.035))
-    amb_mod = 0.40 + 0.60 * lum_map[:, :, None]
-    material_lit = warped.astype(np.float32) * amb_mod
+    if luminance_map is not None:
+        lum_map = luminance_map
+    else:
+        gray_u8 = cv2.cvtColor(room_bgr, cv2.COLOR_BGR2GRAY)
+        k_seam = max(9, int(W * 0.02) | 1)
+        elem = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k_seam, k_seam))
+        co = cv2.morphologyEx(gray_u8, cv2.MORPH_OPEN, elem)
+        co = cv2.morphologyEx(co, cv2.MORPH_CLOSE, elem)
+        lum_map = cv2.GaussianBlur(co.astype(np.float32) / 255.0, (0, 0), sigmaX=max(25.0, float(W) * 0.035))
 
-    # Compute Contact AO from foreground objects and floor perimeter
-    ao_map = np.ones((H, W), dtype=np.float32)
-    if fg_alpha is not None and np.any(fg_alpha > 0.1):
+    eff_gamma = 1.10 * (0.20 + 1.45 * s_str)
+    gain = np.clip(lum_map[:, :, None], 0.04, 1.0) ** eff_gamma
+    material_lit = warped.astype(np.float32) * gain
+
+    # Object contact shadows (bed, boxes, footwear) - deepen contact points without brightening
+    if contact_shadow_map is not None and contact_footprint is not None and np.any(contact_footprint > 0.01):
+        fp = contact_footprint[..., None]
+        c_base = 0.20 + 0.80 * np.clip(contact_shadow_map[..., None], 0.0, 1.0)
+        c_mod = c_base ** eff_gamma
+        contact_target = warped.astype(np.float32) * c_mod
+        material_lit = np.where(fp > 0.05, np.minimum(material_lit, contact_target), material_lit)
+
+    # Compute Contact AO from foreground objects only when luminance_map is not supplied
+    if ao_map is not None:
+        material_lit = material_lit * ao_map[:, :, None]
+    elif luminance_map is None and fg_alpha is not None and np.any(fg_alpha > 0.1):
         fg_binary = (fg_alpha > 0.2).astype(np.uint8)
         non_fg = (1 - fg_binary) * 255
         dist = cv2.distanceTransform(non_fg.astype(np.uint8), cv2.DIST_L2, 5)
-        ao_norm = np.clip(dist / 18.0, 0.0, 1.0)
-        ao_map = 1.0 - (1.0 - ao_norm) ** 1.8 * 0.42
+        ao_norm = np.clip(dist / 5.0, 0.0, 1.0)
+        ao_calc = 0.85 + 0.15 * (ao_norm ** 1.5)
+        material_lit = material_lit * ao_calc[:, :, None]
 
-    material_lit = material_lit * ao_map[:, :, None]
-
-    # Specular response & natural reflection modulation from window highlights (pure light highlight, NOT old tile pattern)
-    gray = gray_u8.astype(np.float32)
-    floor_raw_px = gray[mask_u8 > 0]
-    if len(floor_raw_px) > 0:
-        p80 = float(np.percentile(floor_raw_px, 80))
-        p98 = max(float(np.percentile(floor_raw_px, 98)), p80 + 10.0)
-        specular = np.clip((gray - p80) / max(1.0, p98 - p80), 0.0, 1.0)
-        specular = cv2.GaussianBlur(specular, (7, 7), 0)[:, :, None]
-        specular[mask_u8 == 0] = 0.0
-    else:
-        specular = np.zeros((H, W, 1), dtype=np.float32)
-
-    highlight = np.array([255.0, 255.0, 255.0], dtype=np.float32)
-    if finish in ("glossy", "polished"):
-        sheen = 0.22 * specular
-        material_lit = material_lit * (1.0 - sheen) + highlight * sheen
-    elif finish == "satin":
-        sheen = 0.10 * specular
-        material_lit = material_lit * (1.0 - sheen) + highlight * sheen
+    # 2b. Physically-Based Rendering (PBR) Finish Modulation
+    material_lit = apply_pbr_finish(
+        material_lit=material_lit,
+        lighting_ref=lum_map,
+        finish=finish,
+        specular_map=None,
+        is_floor=True,
+        surface_mask=(mask_u8 > 0)
+    )
 
     # 3. Crisp Anti-Aliased Edge Feathering Blend (3x3)
     alpha_mask = cv2.GaussianBlur((mask_u8 > 0).astype(np.float32), (3, 3), 0)[:, :, None]
@@ -951,8 +951,26 @@ async def segment_room(file: UploadFile = File(...)):
         for k, v in room_metrics.items():
             if isinstance(v, (np.floating, float)):
                 room_metrics_serializable[k] = round(float(v), 2)
+            elif isinstance(v, (dict, list)):
+                room_metrics_serializable[k] = v
             else:
-                room_metrics_serializable[k] = int(v)
+                try:
+                    room_metrics_serializable[k] = int(v)
+                except Exception:
+                    room_metrics_serializable[k] = v
+
+        gross_f_sqft = float(room_metrics_serializable.get("gross_floor_sqft", 0.0))
+        net_f_sqft = float(room_metrics_serializable.get("floor_area_sqft", 0.0))
+        if gross_f_sqft > 0:
+            floor_area = {
+                "total_sqft": gross_f_sqft,
+                "net_sqft": net_f_sqft,
+                "obstacles": {
+                    "Furniture & Obstacles": round(max(0.0, gross_f_sqft - net_f_sqft), 1)
+                } if gross_f_sqft > net_f_sqft else {},
+                "obstacle_sqft": round(max(0.0, gross_f_sqft - net_f_sqft), 1),
+                "pixels_per_meter": round(ppm, 2),
+            }
 
         gross_w_sqft = float(room_metrics_serializable.get("gross_wall_sqft", 0.0))
         net_w_sqft = float(room_metrics_serializable.get("net_wall_sqft", 0.0))
@@ -960,9 +978,18 @@ async def segment_room(file: UploadFile = File(...)):
             "total_sqft": gross_w_sqft,
             "net_sqft": net_w_sqft,
             "obstacles": {
-                "Openings (Doors & Windows)": round(gross_w_sqft - net_w_sqft, 1)
-            } if gross_w_sqft > net_w_sqft else {}
+                "Openings (Doors & Windows)": round(max(0.0, gross_w_sqft - net_w_sqft), 1)
+            } if gross_w_sqft > net_w_sqft else {},
+            "obstacle_sqft": round(max(0.0, gross_w_sqft - net_w_sqft), 1),
+            "pixels_per_meter": round(ppm, 2),
         }
+
+        # 60-30-10 Interior Palette Analysis & AI Tile Recommender
+        palette_data = palette_service.extract_room_palette(
+            room_bgr=room_bgr,
+            floor_mask=floor_mask_u8,
+            wall_mask=wall_mask_u8
+        )
 
         return JSONResponse({
             "status": "success",
@@ -984,6 +1011,7 @@ async def segment_room(file: UploadFile = File(...)):
             "pixels_per_meter": ppm,
             "floor_area": floor_area,
             "wall_area": wall_area,
+            "palette": palette_data,
             "floor_mask": mask_to_rgba_b64(floor_mask_u8, color=(255, 255, 255, 255)),
             "floor_mask_b64": mask_to_rgba_b64(floor_mask_u8, color=(255, 255, 255, 255)),
             "floor_fg_mask": mask_to_rgba_b64(floor_fg_u8, color=(255, 255, 255, 255)),
@@ -995,6 +1023,44 @@ async def segment_room(file: UploadFile = File(...)):
         import traceback
         traceback.print_exc()
         return JSONResponse({"status": "error", "message": str(e)}, status_code=500)
+
+
+# ============================================================
+# ENDPOINT: /api/palette
+# ============================================================
+@app.post("/api/palette")
+async def get_room_palette(
+    file: UploadFile = File(...),
+    floor_mask: UploadFile = File(None),
+    wall_mask: UploadFile = File(None)
+):
+    try:
+        img_bytes = await file.read()
+        room_pil = Image.open(io.BytesIO(img_bytes)).convert("RGB")
+        room_bgr = cv2.cvtColor(np.array(room_pil), cv2.COLOR_RGB2BGR)
+
+        fm_u8 = None
+        if floor_mask:
+            fm_bytes = await floor_mask.read()
+            if fm_bytes:
+                fm_np = np.array(Image.open(io.BytesIO(fm_bytes)).convert("L"))
+                fm_u8 = (fm_np > 10).astype(np.uint8) * 255
+
+        wm_u8 = None
+        if wall_mask:
+            wm_bytes = await wall_mask.read()
+            if wm_bytes:
+                wm_np = np.array(Image.open(io.BytesIO(wm_bytes)).convert("L"))
+                wm_u8 = (wm_np > 10).astype(np.uint8) * 255
+
+        palette_res = palette_service.extract_room_palette(
+            room_bgr=room_bgr,
+            floor_mask=fm_u8,
+            wall_mask=wm_u8
+        )
+        return JSONResponse(palette_res)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Palette extraction failed: {str(e)}")
 
 
 # ============================================================
@@ -1096,6 +1162,46 @@ async def visualize_room(
         else:
             composite = room_bgr.copy()
 
+        # Wall Mask Parsing
+        wm_np = None
+        if wall_mask is not None:
+            try:
+                wm_bytes = await wall_mask.read()
+                if wm_bytes:
+                    wm_pil = Image.open(io.BytesIO(wm_bytes)).convert("L")
+                    wm_np = (np.array(wm_pil) > 10) & (floor_mask_u8 == 0)
+            except Exception as wm_err:
+                print(f"Wall mask parse notice: {wm_err}")
+
+        # Extract Ambient Luminance & Advanced Directional / Contact Shadows for physically grounded realism
+        lum_map = None
+        wall_lum_map = None
+        contact_sh = None
+        floor_footprint = None
+        wall_footprint = None
+        ao_map = None
+
+        if visualizer_pipeline is not None:
+            try:
+                fg_obs = (floor_fg_alpha > 0.2) if floor_fg_alpha is not None else None
+                lum_map = visualizer_pipeline.lighting_engine.compute_advanced_floor_shadows(
+                    room_bgr=room_bgr,
+                    floor_mask=(floor_mask_u8 > 0) if floor_mask_u8 is not None else None,
+                    seg_map=None,
+                    obstacle_mask=fg_obs,
+                    wall_mask=wm_np
+                )
+                wall_lum_map = visualizer_pipeline.lighting_engine.compute_advanced_wall_shadows(
+                    room_bgr=room_bgr,
+                    wall_mask=wm_np,
+                    seg_map=None,
+                    obstacle_mask=fg_obs,
+                    floor_mask=(floor_mask_u8 > 0) if floor_mask_u8 is not None else None,
+                    corner_x=None
+                )
+            except Exception as light_err:
+                print(f"Lighting extraction notice: {light_err}")
+
         # Apply Floor Tiling
         active_tile_file = floor_tile if floor_tile is not None else (tile if not wall_tile else None)
         if active_tile_file is not None:
@@ -1125,18 +1231,11 @@ async def visualize_room(
                     shadow_strength=floor_shadow_strength if floor_shadow_strength is not None else shadow_strength,
                     finish=floor_finish or finish,
                     fg_alpha=floor_fg_alpha,
+                    luminance_map=lum_map,
+                    contact_shadow_map=None,
+                    contact_footprint=None,
+                    ao_map=None
                 )
-
-        # Wall Mask & Tiling
-        wm_np = None
-        if wall_mask is not None:
-            try:
-                wm_bytes = await wall_mask.read()
-                if wm_bytes:
-                    wm_pil = Image.open(io.BytesIO(wm_bytes)).convert("L")
-                    wm_np = (np.array(wm_pil) > 10) & (floor_mask_u8 == 0)
-            except Exception as wm_err:
-                print(f"Wall mask parse notice: {wm_err}")
 
         # Apply Wall Tiling
         if wall_tile is not None:
@@ -1151,7 +1250,9 @@ async def visualize_room(
                         w_quads = seg_out["wall_quads"]
                         w_planes = seg_out["wall_planes"]
                     else:
-                        room_box = visualizer_pipeline.perspective_engine.compute_room_box_geometry(fq, wm_np, W, H)
+                        room_box = visualizer_pipeline.perspective_engine.compute_room_box_geometry(
+                            fq, wm_np, W, H, depth_map=None, floor_mask=(floor_mask_u8 > 0)
+                        )
                         w_planes = visualizer_pipeline.wall_engine.partition_wall_planes(wm_np, None, W, H, floor_quad=fq, room_box=room_box)
                         w_quads = [p["quad"] for p in w_planes] if w_planes else [room_box["back_wall_quad"]]
 
@@ -1184,7 +1285,10 @@ async def visualize_room(
                                     composite, w_flat, p_quad, p_mask,
                                     shadow_strength=wall_shadow_strength if wall_shadow_strength is not None else shadow_strength,
                                     finish=wall_finish or finish,
-                                    fg_alpha=floor_fg_alpha
+                                    fg_alpha=floor_fg_alpha,
+                                    luminance_map=wall_lum_map if wall_lum_map is not None else lum_map,
+                                    contact_shadow_map=None,
+                                    contact_footprint=None
                                 )
                             except Exception as plane_err:
                                 print(f"Wall plane warp notice: {plane_err}")

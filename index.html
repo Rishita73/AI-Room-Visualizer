@@ -234,17 +234,6 @@
                             <div class="shimmer-text">Rendering perspective tiles...</div>
                         </div>
                     </div>
-                    
-                    <!-- Area Info Panel (shows detected floor/wall sq.ft with obstacles) -->
-                    <div class="area-info-panel-wrapper" id="area-info-wrapper">
-                        <div class="area-info-header">
-                            <svg viewBox="0 0 24 24" style="width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:2"><path d="M3 3h18v18H3zM3 9h18M9 3v18"/></svg>
-                            <span>Tile Coverage Estimate</span>
-                        </div>
-                        <div id="area-info-panel">
-                            <div class="area-sub">Area data will appear after room is analyzed.</div>
-                        </div>
-                    </div>
 
                     <!-- Viewport Footer Navigation Toolbar -->
                     <div class="viewport-toolbar">
@@ -280,8 +269,10 @@
                     <!-- Panel Navigation tabs -->
                     <div class="panel-nav">
                         <button class="panel-nav-tab active" data-tab="tab-materials">Materials</button>
-                        <button class="panel-nav-tab" data-tab="tab-rooms">Presets</button>
+                        <button class="panel-nav-tab" data-tab="tab-styles">Styles & Palette</button>
                         <button class="panel-nav-tab" data-tab="tab-adjust">Layout</button>
+                        <button class="panel-nav-tab" data-tab="tab-boq">BOQ Calc</button>
+                        <button class="panel-nav-tab" data-tab="tab-rooms">Rooms</button>
                     </div>
 
                     <!-- TAB 1: PRODUCT CATALOG -->
@@ -331,7 +322,56 @@
                         <div class="products-grid" id="materials-list"></div>
                     </div>
 
-                    <!-- TAB 2: ROOM SPACES PRESETS -->
+                    <!-- TAB 2: CURATED STYLES & 60-30-10 PALETTE -->
+                    <div class="panel-tab-content" id="tab-styles">
+                        <!-- 60-30-10 Room Palette Harvester -->
+                        <div class="panel-section-header" style="margin-bottom: 8px;">
+                            <div style="display:flex; justify-content:space-between; align-items:center;">
+                                <h3>60-30-10 Room Palette</h3>
+                                <span class="style-card-badge">AI Harvester</span>
+                            </div>
+                            <p>Derived from original woodwork, doors, furniture, and lighting</p>
+                        </div>
+
+                        <div class="palette-swatches-grid" id="palette-swatches-container">
+                            <div class="palette-swatch-card">
+                                <div class="palette-color-preview" id="palette-dominant-color" style="background: #e0dacf;"></div>
+                                <div class="palette-role-title">60% Dominant</div>
+                                <div class="palette-hex-val" id="palette-dominant-hex">#E0DACF</div>
+                                <div class="palette-role-desc">Architectural Base</div>
+                            </div>
+                            <div class="palette-swatch-card">
+                                <div class="palette-color-preview" id="palette-secondary-color" style="background: #5a3d28;"></div>
+                                <div class="palette-role-title">30% Secondary</div>
+                                <div class="palette-hex-val" id="palette-secondary-hex">#5A3D28</div>
+                                <div class="palette-role-desc">Wood & Furniture</div>
+                            </div>
+                            <div class="palette-swatch-card">
+                                <div class="palette-color-preview" id="palette-accent-color" style="background: #304352;"></div>
+                                <div class="palette-role-title">10% Accent</div>
+                                <div class="palette-hex-val" id="palette-accent-hex">#304352</div>
+                                <div class="palette-role-desc">Decor & Fixtures</div>
+                            </div>
+                        </div>
+
+                        <!-- Harmonized Recommendations Section -->
+                        <div class="panel-section-header" style="margin-top: 14px; margin-bottom: 8px;">
+                            <h3>Harmonized Tile Recommendations</h3>
+                            <p>Curated combinations matching your room's color harmony</p>
+                        </div>
+
+                        <div id="palette-recommendations-list"></div>
+
+                        <!-- Curated Architectural Style Packs -->
+                        <div class="panel-section-header" style="margin-top: 14px; margin-bottom: 8px;">
+                            <h3>Curated Designer Style Packs</h3>
+                            <p>One-click complete room aesthetic transformations</p>
+                        </div>
+
+                        <div id="curated-style-packs-list"></div>
+                    </div>
+
+                    <!-- TAB 3: ROOM SPACES PRESETS -->
                     <div class="panel-tab-content" id="tab-rooms">
                         <div class="panel-section-header">
                             <h3>Curated Preset Rooms</h3>
@@ -460,16 +500,112 @@
                                 </div>
                             </div>
 
-                            <!-- Finish selector -->
+                            <!-- PBR Finish selector -->
                             <div class="control-group">
-                                <label class="control-label">Surface Finish</label>
+                                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+                                    <label class="control-label" style="margin-bottom:0;">PBR Surface Finish</label>
+                                    <span id="pbr-finish-indicator" style="font-size:0.68rem; font-weight:600; color:#818cf8;">Roughness: 0.88</span>
+                                </div>
                                 <div class="finish-selector finish-selector-3">
-                                    <button class="finish-btn active" data-finish="matte">Matte</button>
-                                    <button class="finish-btn" data-finish="satin">Satin</button>
-                                    <button class="finish-btn" data-finish="glossy">Polished</button>
+                                    <button class="finish-btn active" data-finish="matte" title="Anti-glare micro-diffuse (Roughness 0.88)">Matte</button>
+                                    <button class="finish-btn" data-finish="satin" title="Natural architectural sheen (Roughness 0.48)">Satin</button>
+                                    <button class="finish-btn" data-finish="glossy" title="Polished specular & Fresnel reflection (Roughness 0.15)">Polished</button>
                                 </div>
                             </div>
                         </div>
+                    </div>
+
+                    <!-- TAB 4: CONTRACTOR BOQ & PACKAGING CALCULATOR -->
+                    <div class="panel-tab-content" id="tab-boq">
+                        <div class="panel-section-header" style="margin-bottom: 10px;">
+                            <div style="display:flex; justify-content:space-between; align-items:center;">
+                                <h3>Contractor Bill of Quantities</h3>
+                                <span class="style-card-badge">BOQ & Packaging</span>
+                            </div>
+                            <p>Architectural net surface coverage, tile box packaging & wastage schedule</p>
+                        </div>
+
+                        <!-- Surface Metrics Summary Cards -->
+                        <div class="boq-stats-grid">
+                            <div class="boq-stat-item">
+                                <div class="boq-stat-label">Net Floor Coverage</div>
+                                <div class="boq-stat-value" id="boq-net-floor-sqft">-- sq.ft</div>
+                                <div class="boq-stat-sub" id="boq-gross-floor-sqft">Gross: -- sq.ft</div>
+                            </div>
+                            <div class="boq-stat-item">
+                                <div class="boq-stat-label">Net Wall Cladding</div>
+                                <div class="boq-stat-value" id="boq-net-wall-sqft">-- sq.ft</div>
+                                <div class="boq-stat-sub" id="boq-gross-wall-sqft">Gross: -- sq.ft</div>
+                            </div>
+                            <div class="boq-stat-item">
+                                <div class="boq-stat-label">Skirting Board Run</div>
+                                <div class="boq-stat-value" id="boq-skirting-run">-- lin.ft</div>
+                                <div class="boq-stat-sub" id="boq-skirting-strips">-- pcs (2.4m length)</div>
+                            </div>
+                            <div class="boq-stat-item">
+                                <div class="boq-stat-label">Openings Subtracted</div>
+                                <div class="boq-stat-value" id="boq-openings-sqft">-- sq.ft</div>
+                                <div class="boq-stat-sub">Doors, windows & obstacles</div>
+                            </div>
+                        </div>
+
+                        <!-- Packaging Specification Selector -->
+                        <div class="control-group" style="margin-bottom: 12px;">
+                            <label class="control-label">Tile Packaging Format</label>
+                            <div class="boq-format-selector" id="boq-format-selector">
+                                <button class="boq-format-btn active" data-format="600x600">600×600<br><span style="font-size:0.62rem;opacity:0.8;">15.5 sqft/box</span></button>
+                                <button class="boq-format-btn" data-format="600x1200">600×1200<br><span style="font-size:0.62rem;opacity:0.8;">GVT Slab</span></button>
+                                <button class="boq-format-btn" data-format="200x1200">200×1200<br><span style="font-size:0.62rem;opacity:0.8;">Wood Plank</span></button>
+                                <button class="boq-format-btn" data-format="300x600">300×600<br><span style="font-size:0.62rem;opacity:0.8;">Subway Wall</span></button>
+                            </div>
+                        </div>
+
+                        <!-- Wastage Factor Selection -->
+                        <div class="control-group" style="margin-bottom: 14px;">
+                            <div style="display:flex; justify-content:space-between; align-items:center;">
+                                <label class="control-label" style="margin-bottom:0;">Cutting Wastage Allowance</label>
+                                <span id="boq-wastage-label" style="font-size:0.75rem; font-weight:600; color:var(--primary);">+10% (Straight Grid)</span>
+                            </div>
+                            <div style="display:flex; gap:8px; margin-top:6px;">
+                                <button class="boq-format-btn active" id="boq-waste-std" data-waste="10" style="flex:1;">Straight Grid (+10%)</button>
+                                <button class="boq-format-btn" id="boq-waste-diag" data-waste="15" style="flex:1;">Diagonal / Herringbone (+15%)</button>
+                            </div>
+                        </div>
+
+                        <!-- Itemized Material Requirements Table -->
+                        <table class="boq-summary-table">
+                            <tbody>
+                                <tr>
+                                    <td>📦 Required Tile Boxes</td>
+                                    <td id="boq-res-boxes">-- Boxes</td>
+                                </tr>
+                                <tr>
+                                    <td>🧱 Individual Tile Units</td>
+                                    <td id="boq-res-units">-- Pieces</td>
+                                </tr>
+                                <tr>
+                                    <td>🧴 Tile Adhesive Mortar (20kg bags)</td>
+                                    <td id="boq-res-adhesive">-- Bags</td>
+                                </tr>
+                                <tr>
+                                    <td>✨ Epoxy Grout Powder (2mm Joint)</td>
+                                    <td id="boq-res-grout">-- kg</td>
+                                </tr>
+                                <tr>
+                                    <td>🪵 Baseboard Skirting Board (2.4m)</td>
+                                    <td id="boq-res-skirting">-- Strips</td>
+                                </tr>
+                                <tr class="total-row">
+                                    <td>Estimated Material Supply Cost</td>
+                                    <td id="boq-res-cost">₹0</td>
+                                </tr>
+                            </tbody>
+                        </table>
+
+                        <button class="style-card-btn" id="btn-boq-print-proposal" style="background:#6366f1;">
+                            <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor"><path d="M19 8H5c-1.66 0-3 1.34-3 3v6h4v4h12v-4h4v-6c0-1.66-1.34-3-3-3zm-3 11H8v-5h8v5zm3-7c-.55 0-1-.45-1-1s.45-1 1-1 1 .45 1 1-.45 1-1 1zm-1-9H6v4h12V3z"/></svg>
+                            Generate Printable BOQ Quote
+                        </button>
                     </div>
 
                     <!-- Current Selection Card & Action Row -->
@@ -523,21 +659,14 @@
                             </div>
                         </div>
 
-                        <!-- AI detected coverage box -->
-                        <div class="calculator-box" id="ai-coverage-box" style="margin-bottom:16px;">
-                            <div style="display:flex;justify-content:space-between;align-items:center;">
-                                <h4 class="calculator-heading" style="margin-bottom:0;">From AI Tile Coverage Estimate</h4>
-                                <button class="reset-layout-btn" id="calc-use-detected" title="Fill the calculator with the detected area">Use detected ↓</button>
-                            </div>
-                            <div class="ai-coverage-rows" id="ai-coverage-rows">
-                                <div class="calc-row"><span>Analyze a room first to see detected coverage.</span><span></span></div>
-                            </div>
-                        </div>
-
-                        <!-- calculator inputs box -->
-                        <div class="calculator-box">
-                            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px;">
-                                <h4 class="calculator-heading" style="margin-bottom:0;">Estimated Area & Material Calculator</h4>
+                        <!-- Unified Contractor BOQ & Material Cost Review -->
+                        <div class="calculator-box" id="boq-cost-review-box">
+                            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
+                                <div style="display: flex; align-items: center; gap: 8px;">
+                                    <svg viewBox="0 0 24 24" style="width:16px; height:16px; fill:#6366f1;"><path d="M19 3H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm-5 14H7v-2h7v2zm3-4H7v-2h10v2zm0-4H7V7h10v2z"/></svg>
+                                    <h4 class="calculator-heading" style="margin-bottom:0;">Contractor BOQ & Cost Review</h4>
+                                </div>
+                                <span class="style-card-badge" style="font-size:0.65rem;">3D Calibrated</span>
                             </div>
 
                             <!-- Calculator Surface Switcher -->
@@ -547,54 +676,81 @@
                                 <button class="calc-type-btn" id="calc-type-both" data-calc="both" style="flex: 1; padding: 6px 8px; border-radius: 5px; border: none; font-weight: 600; font-size: 0.78rem; cursor: pointer; background: transparent; color: var(--text-muted);">Full Room (Both)</button>
                             </div>
 
-                            <div class="calculator-fields">
-                                <div class="form-field" id="field-calc-length">
-                                    <label class="form-label" for="calc-length">Room Length (ft)</label>
-                                    <div class="input-wrapper">
-                                        <input type="number" id="calc-length" value="15" min="1" step="0.1" class="form-input-calc">
-                                        <span class="input-suffix">ft</span>
-                                    </div>
+                            <!-- BOQ Net Coverage & Specs Summary Grid -->
+                            <div class="boq-stats-grid" style="margin-bottom: 14px;">
+                                <div class="boq-stat-item">
+                                    <div class="boq-stat-label">Net Surface Coverage</div>
+                                    <div class="boq-stat-value" id="calc-net-sqft">-- sq.ft</div>
+                                    <div class="boq-stat-sub" id="calc-gross-sqft">Gross: -- sq.ft</div>
                                 </div>
-                                <div class="form-field" id="field-calc-width">
-                                    <label class="form-label" for="calc-width">Room Breadth (ft)</label>
-                                    <div class="input-wrapper">
-                                        <input type="number" id="calc-width" value="12" min="1" step="0.1" class="form-input-calc">
-                                        <span class="input-suffix">ft</span>
-                                    </div>
+                                <div class="boq-stat-item">
+                                    <div class="boq-stat-label">Required Packaging</div>
+                                    <div class="boq-stat-value" id="result-boxes">-- Boxes</div>
+                                    <div class="boq-stat-sub" id="calc-tiles-note">-- Individual Tiles</div>
                                 </div>
-                                <div class="form-field" id="field-calc-height" style="display: none;">
-                                    <label class="form-label" for="calc-height">Ceiling Height (ft)</label>
-                                    <div class="input-wrapper">
-                                        <input type="number" id="calc-height" value="9.3" min="7" step="0.1" class="form-input-calc">
-                                        <span class="input-suffix">ft</span>
-                                    </div>
+                                <div class="boq-stat-item">
+                                    <div class="boq-stat-label">Adhesive & Grout</div>
+                                    <div class="boq-stat-value" id="calc-adhesive-val">-- Bags</div>
+                                    <div class="boq-stat-sub" id="calc-grout-val">-- kg Epoxy Grout</div>
                                 </div>
-                                <div class="form-field">
-                                    <label class="form-label" id="label-result-area" style="color:var(--primary);">Calculated Area</label>
-                                    <div class="calc-area-display" id="result-area">180 sq.ft</div>
+                                <div class="boq-stat-item">
+                                    <div class="boq-stat-label">Skirting Board Run</div>
+                                    <div class="boq-stat-value" id="calc-skirting-val">-- lin.ft</div>
+                                    <div class="boq-stat-sub" id="calc-skirting-strips">-- pcs (2.4m length)</div>
                                 </div>
-                            </div>
-                            <div class="calc-row" style="margin-bottom:12px;">
-                                <span id="calc-layout-note">Layout: Grid — +10% cutting allowance</span>
-                                <span id="calc-tiles-note"></span>
                             </div>
 
-                            <div class="calculator-rows">
-                                <div class="calc-row">
-                                    <span>Box / Package Quantity</span>
-                                    <span id="result-boxes" style="font-weight:600; color:var(--text-main);">-- Boxes</span>
+                            <!-- Tile Format & Wastage Selector in Cost Review -->
+                            <div style="margin-bottom: 12px;">
+                                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+                                    <span style="font-size:0.75rem; color:var(--text-muted); font-weight:600;">Tile Format Packaging:</span>
+                                    <span id="calc-format-label" style="font-size:0.75rem; font-weight:600; color:var(--primary);">600x600 mm (15.5 sqft/box)</span>
+                                </div>
+                                <div class="boq-format-selector" id="calc-format-selector" style="margin-bottom:10px;">
+                                    <button class="boq-format-btn active" data-format="600x600">600x600<br><span style="font-size:0.62rem;opacity:0.8;">15.5 sqft/box</span></button>
+                                    <button class="boq-format-btn" data-format="600x1200">600x1200<br><span style="font-size:0.62rem;opacity:0.8;">GVT Slab</span></button>
+                                    <button class="boq-format-btn" data-format="200x1200">200x1200<br><span style="font-size:0.62rem;opacity:0.8;">Wood Plank</span></button>
+                                    <button class="boq-format-btn" data-format="300x600">300x600<br><span style="font-size:0.62rem;opacity:0.8;">Subway Wall</span></button>
+                                </div>
+                                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+                                    <span style="font-size:0.75rem; color:var(--text-muted); font-weight:600;">Cutting & Edge Wastage Buffer:</span>
+                                    <span id="calc-wastage-label" style="font-size:0.75rem; font-weight:600; color:var(--primary);">+10% (Straight Grid)</span>
+                                </div>
+                                <div style="display:flex; gap:6px;">
+                                    <button class="boq-format-btn active" id="calc-waste-std" data-waste="10" style="flex:1;">Straight Grid (+10%)</button>
+                                    <button class="boq-format-btn" id="calc-waste-diag" data-waste="15" style="flex:1;">Diagonal / Herringbone (+15%)</button>
+                                </div>
+                            </div>
+
+                            <!-- Itemized Cost Table -->
+                            <div class="calculator-rows" style="border-top: 1px solid var(--border-color); padding-top: 10px; margin-top: 10px;">
+                                <div class="calc-row" id="row-floor-tile-cost">
+                                    <span id="label-tile-supply">Primary Tile Supply</span>
+                                    <span id="result-cost" style="font-weight:600; color:var(--text-main);">₹0</span>
+                                </div>
+                                <div class="calc-row" id="row-wall-tile-cost" style="display:none;">
+                                    <span id="label-wall-tile-supply">Wall Tile Supply</span>
+                                    <span id="result-wall-cost" style="font-weight:600; color:var(--text-main);">₹0</span>
                                 </div>
                                 <div class="calc-row">
-                                    <span>Recommended Accessories</span>
-                                    <span id="result-accessories" style="font-size:12px; color:var(--text-muted);">-- Bags Adhesive + -- kg Grout</span>
+                                    <span>Adhesive Thinset (20kg Bags)</span>
+                                    <span id="result-adhesive-cost">₹0</span>
                                 </div>
                                 <div class="calc-row">
-                                    <span>Material Cost</span>
-                                    <span id="result-cost">₹22,500</span>
+                                    <span>Epoxy Grout Compound</span>
+                                    <span id="result-grout-cost">₹0</span>
+                                </div>
+                                <div class="calc-row" id="row-skirting-cost">
+                                    <span>MDF Baseboard Skirting Strips</span>
+                                    <span id="result-skirting-cost">₹0</span>
+                                </div>
+                                <div class="calc-row" style="border-top:1px dashed var(--border-color); padding-top:4px; margin-top:4px;">
+                                    <span style="font-weight:600;">Subtotal Materials</span>
+                                    <span id="result-subtotal" style="font-weight:600;">₹0</span>
                                 </div>
                                 <div class="calc-row">
                                     <span>GST Tax (18%)</span>
-                                    <span id="result-gst">₹4,050</span>
+                                    <span id="result-gst">₹0</span>
                                 </div>
                                 <div class="calc-row">
                                     <span>Shipping & Freight</span>
@@ -602,7 +758,7 @@
                                 </div>
                                 <div class="calc-row total">
                                     <span>Total Estimated Cost</span>
-                                    <span id="result-total">₹28,050</span>
+                                    <span id="result-total">₹0</span>
                                 </div>
                             </div>
                             <button class="secondary-btn" id="btn-print-quote" style="margin-top:16px; width:100%; display:flex; align-items:center; justify-content:center; gap:8px;">
@@ -734,18 +890,27 @@
 
         <div class="pdf-section-title">VISUALIZATION & MATERIAL SPECIFICATION</div>
 
-        <div class="pdf-visual-grid">
+        <div class="pdf-visual-grid" id="pdf-visual-grid">
             <div class="pdf-preview-box">
                 <div class="pdf-box-label">AI RENDERED ROOM PREVIEW</div>
                 <img id="pdf-rendered-img" src="assets/living_room_after.png" alt="Rendered Room Preview">
             </div>
-            <div class="pdf-swatch-box">
-                <div class="pdf-box-label">SELECTED TILE MATERIAL</div>
-                <img id="pdf-swatch-img" src="assets/tile_1.png" alt="Tile Swatch">
+            <div class="pdf-swatch-box" id="pdf-floor-swatch-box">
+                <div class="pdf-box-label" id="pdf-floor-swatch-label">FLOOR TILE MATERIAL</div>
+                <img id="pdf-swatch-img" src="assets/tile_1.png" alt="Floor Tile Swatch">
                 <div class="pdf-swatch-info">
                     <h3 id="pdf-tile-name">Italian Marble - White Statuario</h3>
                     <p id="pdf-tile-specs">Premium Gloss Finish | 600 x 600 mm</p>
                     <div class="pdf-tile-price" id="pdf-tile-unit-price">₹75 / sq.ft</div>
+                </div>
+            </div>
+            <div class="pdf-swatch-box" id="pdf-wall-swatch-box" style="display:none;">
+                <div class="pdf-box-label" id="pdf-wall-swatch-label">WALL TILE MATERIAL</div>
+                <img id="pdf-wall-swatch-img" src="assets/sample_tile_1.png" alt="Wall Tile Swatch">
+                <div class="pdf-swatch-info">
+                    <h3 id="pdf-wall-tile-name">Premium Wall Cladding</h3>
+                    <p id="pdf-wall-tile-specs">Matte Finish | 300 x 600 mm</p>
+                    <div class="pdf-tile-price" id="pdf-wall-tile-unit-price">₹95 / sq.ft</div>
                 </div>
             </div>
         </div>

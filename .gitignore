@@ -25,6 +25,7 @@ desktop.ini
 !images_templates/**/*.jpg
 !images_templates/**/*.png
 !images_templates/**/*.webp
+scratch/
 
 # IDE settings
 .vscode/
