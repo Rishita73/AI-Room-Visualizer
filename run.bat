@@ -32,8 +32,8 @@ if errorlevel 1 (
     echo Installing CPU-optimized PyTorch.
     pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu --no-warn-script-location
     
-    echo Installing Transformers, OpenCV, Pillow, FastAPI, Uvicorn.
-    pip install transformers opencv-python pillow numpy fastapi uvicorn --no-warn-script-location
+    echo Installing project dependencies from requirements.txt.
+    pip install -r requirements.txt --no-warn-script-location
     
     if errorlevel 1 (
         echo [ERROR] Failed to install dependencies. Check your internet connection.

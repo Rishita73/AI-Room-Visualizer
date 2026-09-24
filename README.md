@@ -1,18 +1,18 @@
-# VisionRoom — AI Room & Tile Visualizer
+# VisionRoom — Room & Tile Visualizer
 
 <p align="center">
-  <img src="assets/showcase_comparison_1.png" alt="VisionRoom Tile Visualizer - Before and After" width="100%">
+  <img src="assets/showcase_preset_comparison.png" alt="VisionRoom Preset Room Transformation" width="100%">
 </p>
 
 <p align="center">
-  <strong>Visualize floor and wall tiles inside real room photos with accurate perspective, realistic room lighting, and instant cost calculations.</strong>
+  <strong>Visualize floor and wall tiles inside preset templates and your own real-world room photos with accurate perspective, realistic room lighting, and instant cost calculations.</strong>
 </p>
 
 <p align="center">
   <img src="https://img.shields.io/badge/Python-3.10+-3776AB?logo=python&logoColor=white" alt="Python">
   <img src="https://img.shields.io/badge/FastAPI-Backend-009688?logo=fastapi&logoColor=white" alt="FastAPI">
-  <img src="https://img.shields.io/badge/PyTorch-AI-EE4C2C?logo=pytorch&logoColor=white" alt="PyTorch">
-  <img src="https://img.shields.io/badge/OpenCV-Vision-5C3EE8?logo=opencv&logoColor=white" alt="OpenCV">
+  <img src="https://img.shields.io/badge/PyTorch-Vision-EE4C2C?logo=pytorch&logoColor=white" alt="PyTorch">
+  <img src="https://img.shields.io/badge/OpenCV-Image%20Processing-5C3EE8?logo=opencv&logoColor=white" alt="OpenCV">
   <img src="https://img.shields.io/badge/License-MIT-blue" alt="License">
 </p>
 
@@ -20,80 +20,104 @@
 
 ## Overview
 
-When planning a room renovation, flat tile samples never give a clear sense of how tiles will actually look in your space. Traditional visualizers often stretch textures unnaturally, draw over furniture legs, and erase the room's real lighting and shadows.
+When planning a room makeover or buying tiles, small sample pieces never give you the full picture of how they'll actually look in your space. Traditional online visualizers often stretch flat textures across the floor like stickers, paint right over chair legs and beds, and completely wipe out the room's natural lighting and shadows.
 
-**VisionRoom** solves this by letting you upload any room photo, choose floor and wall tiles, and preview them with:
-- **True Perspective**: Tiles shrink naturally toward the back of the room to match the room's depth.
-- **Clean Furniture Edges**: Beds, couches, tables, chairs, and doors stay in front — tiles are placed neatly underneath and behind them.
-- **Realistic Lighting**: Window light, corner shadows, and ambient room shading are kept intact so the visualization looks natural.
-- **Accurate Cost & Box Estimates**: Automatically estimates room dimensions, subtracts furniture space, and calculates the exact number of tile boxes, grout, and adhesive needed.
+**VisionRoom** solves this by letting you pick from curated room templates or simply take a photo of your own room and upload it. The app automatically places tiles in the room with:
+
+- **Accurate Perspective**: Tiles naturally foreshorten and recede into the distance following the room's vanishing angle.
+- **Clean Furniture Boundaries**: Couches, beds, table legs, doors, and hung decor stay in the front — tiles are tucked neatly underneath and behind them.
+- **Natural Shadows & Ambient Light**: Keeps real window lighting, corner shading, and contact shadows under furniture so the room looks authentic.
+- **Instant Cost & Tile Estimate**: Estimates the net square footage (deducting furniture footprints) and tells you exactly how many boxes of tiles, grout, and adhesive you need to buy.
+
+---
+
+## Visual Showcases
+
+### 1. Curated Preset Room Template
+*Testing with a preset catalog living room — transforming the original light marble into warm wooden plank flooring while preserving sofa edges, glass tables, and window sunlight:*
 
 <p align="center">
-  <img src="assets/showcase_comparison_2.png" alt="Floor Tile Transformation" width="100%">
+  <img src="assets/showcase_preset_comparison.png" alt="Preset Room Showcase - Original vs Visualized" width="100%">
 </p>
+
+| Original Preset Room | Visualized Room (Wood Plank Flooring) |
+| :---: | :---: |
+| <img src="assets/preset_room_original.jpg" width="100%"> | <img src="assets/preset_room_visualized.jpg" width="100%"> |
+
+---
+
+### 2. Real-World Room Photos
+*VisionRoom is specifically built to handle real-world, everyday room photos — including complex angles, clothes hung on walls, whiteboards, footwear on the floor, and uneven natural lighting:*
+
+<p align="center">
+  <img src="assets/showcase_real_comparison.png" alt="Real World Room Showcase - Original vs Visualized" width="100%">
+</p>
+
+| Original Real-World Photo | Visualized Room (Patterned Floor + Warm Wall Panels) |
+| :---: | :---: |
+| <img src="assets/real_room_original.jpg" width="100%"> | <img src="assets/real_room_visualized.jpg" width="100%"> |
+
+*Notice how the hanging clothes, whiteboard, corner door, bed skirt, and floor items remain completely intact without any manual tracing or tile bleeding.*
 
 ---
 
 ## Features
 
-### 1. Dual Floor & Wall Visualization
-- Visualize tiles on the **floor**, **walls**, or **both at the same time**.
-- Choose from popular layout patterns:
+### 1. Dual Floor & Wall Tile Remodeling
+- Visualize tiles on the **floor**, on the **walls**, or on **both simultaneously**.
+- Choose from standard layout patterns:
   - Standard Grid
   - Staggered (Brick bond)
   - Herringbone & Double Herringbone
   - Chevron
   - Basketweave
   - Large Monolithic Slabs
-- Adjust tile size, rotation angle (0° to 90°), grout width, grout color, and surface finish (Matte, Satin, Glossy).
+- Customize tile rotation (0° to 90°), tile size/scale, grout thickness, grout color, and surface finish (Matte, Satin, Glossy).
 
 ### 2. Automatic Surface & Furniture Detection
-- **Auto Surface Detection**: Detects floor and wall boundaries automatically from your uploaded photo.
-- **Furniture Protection**: Recognizes furniture (sofas, tables, chairs, beds) and architectural elements (doors, windows, ceiling) so the new tiles never paint over them.
-- **Natural Shadows**: Preserves real room lighting, window falloff, and subtle contact shadows along baseboards and under furniture.
+- **No Manual Tracing Required**: Automatically identifies floors and walls from any uploaded photo.
+- **Protects Room Elements**: Keeps beds, sofas, tables, chairs, wall hangings, and doors in front of the new tiles.
+- **Lighting Preservation**: Preserves original room shadows, sunlight falloff, and subtle contact creases along walls and furniture bases.
 
-### 3. Contractor-Style Material & Cost Calculator (BOQ)
-- Estimates the room's net square footage (excluding space taken up by furniture and door openings).
-- Select standard tile formats:
+### 3. Built-In Tile & Cost Calculator (BOQ)
+- Estimates the room's net square footage (automatically excluding furniture and door areas).
+- Supports standard tile packaging formats:
   - 600×600 mm (4 tiles/box = 15.5 sq.ft)
   - 300×600 mm (8 tiles/box = 15.5 sq.ft)
   - 800×800 mm (2 tiles/box = 13.8 sq.ft)
   - 600×1200 mm (2 tiles/box = 15.5 sq.ft)
   - 200×1200 mm planks (6 tiles/box = 15.5 sq.ft)
-- Choose a wastage allowance (5% standard, 10% staggered, 15% diagonal/herringbone).
-- Instantly view:
+- Choose your wastage percentage (5% standard, 10% staggered, 15% diagonal/herringbone).
+- Provides instant estimates for:
   - Total square footage required
-  - Total boxes of tiles to order
-  - Estimated adhesive bags and grout required
-  - Material subtotal, installation estimate, GST (18%), and Grand Total
+  - Total boxes to purchase
+  - Bags of adhesive and grout required
+  - Materials subtotal, installation estimate, GST (18%), and Grand Total
 
-### 4. 60-30-10 Room Palette Matcher
-- Analyzes the existing colors of permanent room fixtures (doors, cabinetry, trim, woodwork).
-- Breaks the room down according to classic interior design principles:
-  - **60% Dominant Base**: Main neutral room tone.
-  - **30% Secondary Tone**: Furniture and architectural trim tone.
-  - **10% Accent Tone**: Contrast and decor accents.
-- Recommends coordinated tile styles that naturally complement your room.
+### 4. 60-30-10 Color Matcher
+- Samples the colors of permanent room fixtures (woodwork, doors, furniture, decor).
+- Applies the classic interior design rule:
+  - **60% Dominant Color**: Neutral background / primary room tone.
+  - **30% Secondary Color**: Woodwork and furniture tone.
+  - **10% Accent Color**: Contrast and decorative highlights.
+- Recommends matching tile packs that harmonize with the room's existing palette.
 
-### 5. Client Proposal / Quote PDF
-- Export a branded proposal summary ready to print or save as a PDF.
-- Shows before and after comparison images, tile details, box calculations, and a clear itemized price breakdown.
+### 5. Printable Quote / Proposal PDF
+- Exports a clean, client-ready proposal with before and after comparison images, tile specifications, box counts, and a complete itemized price breakdown.
 
-### 6. Google Drive Catalog Sync
-- Link a shared Google Drive folder to sync new tile textures and photos straight into the catalog without touching the code.
+### 6. Google Drive Tile Catalog Sync
+- Connect a shared Google Drive folder to sync new tile textures directly into the visualizer catalog without touching any code.
 
 ---
 
 ## How It Works
 
-Behind the scenes, VisionRoom processes room photos in a few clean steps:
-
-1. **Surface Identification**: Uses a semantic segmentation model (SegFormer) to locate where the floor and walls are.
-2. **Depth & Angle Estimation**: Uses a depth model (Depth-Anything-V2) to understand the room's 3D angle and perspective lines.
-3. **Furniture Masking**: Detects objects in the room and generates a precise boundary mask so tiles sit behind furniture and decor.
-4. **Perspective Warping**: Warps the tile pattern along the perspective vanishing lines so it flows naturally with the room.
-5. **Lighting & Shadow Blending**: Extracts the natural light and shadow gradients from the original photo and applies them across the new tiles.
-6. **Result**: The final realistic preview appears directly in the web interface.
+1. **Surface Detection**: Uses an image segmentation model (SegFormer) to find floor and wall surfaces.
+2. **Depth & Angle Calculation**: Uses a depth model (Depth-Anything-V2) to calculate the room's 3D angle and perspective lines.
+3. **Object Masking**: Creates a clean edge mask around furniture, doors, and decor so tiles sit behind them.
+4. **Perspective Warping**: Warps the tile pattern along the perspective vanishing lines of the room.
+5. **Lighting & Shadow Blending**: Extracts room lighting and shadows from the original image and layers them over the new tiles.
+6. **Result**: A clean, realistic transformation is displayed in the browser.
 
 ---
 
@@ -107,9 +131,9 @@ Behind the scenes, VisionRoom processes room photos in a few clean steps:
 Double-click the **`run.bat`** file in the root folder.
 
 The script will automatically:
-1. Create a local virtual environment (`venv`).
-2. Install all required packages (PyTorch CPU, OpenCV, FastAPI, etc.).
-3. Start the server and open **`http://localhost:8000`** in your browser.
+1. Set up a local virtual environment (`venv`).
+2. Install all required dependencies from `requirements.txt`.
+3. Launch the server and open **`http://localhost:8000`** in your browser.
 
 ---
 
@@ -137,8 +161,8 @@ The script will automatically:
    # CPU-optimized PyTorch
    pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
 
-   # Backend and image processing libraries
-   pip install fastapi uvicorn transformers opencv-python pillow numpy scikit-learn
+   # Install remaining dependencies
+   pip install -r requirements.txt
    ```
 
 4. **Start the application**:
@@ -146,20 +170,20 @@ The script will automatically:
    python server.py
    ```
 
-5. **Open in browser**:
-   Navigate to **`http://localhost:8000`**.
+5. **Open in your browser**:
+   Go to **`http://localhost:8000`**.
 
 ---
 
 ## Optional: Google Drive Catalog Setup
 
 If you want to sync tile textures directly from a shared Google Drive folder:
-1. Place your Google Cloud OAuth client credentials JSON in the project root as `credentials.json`.
+1. Place your Google Cloud OAuth credentials JSON in the root directory as `credentials.json`.
 2. Run the authentication script once:
    ```bash
    python auth_drive.py
    ```
-3. Sign in through the browser prompt. This saves a local `token.json` and enables catalog syncing.
+3. Sign in through the browser window. A `token.json` file will be generated, enabling catalog syncing.
 
 ---
 
@@ -169,6 +193,13 @@ If you want to sync tile textures directly from a shared Google Drive folder:
 buildsy_room_visualizer/
 │
 ├── assets/                  # Tile textures, sample room images, and comparison showcases
+│   ├── preset_room_original.jpg
+│   ├── preset_room_visualized.jpg
+│   ├── real_room_original.jpg
+│   ├── real_room_visualized.jpg
+│   ├── showcase_preset_comparison.png
+│   └── showcase_real_comparison.png
+│
 ├── images_templates/        # Pre-loaded room photos (living rooms, bedrooms, kitchens, bathrooms)
 │
 ├── pipeline/                # Core visualizer logic
@@ -176,7 +207,7 @@ buildsy_room_visualizer/
 │   ├── depth_engine.py      # Analyzes room angles and depth
 │   ├── occlusion_detector.py # Protects furniture and openings
 │   ├── surface_analyzer.py  # Analyzes existing surface textures
-│   ├── mask_refiner.py      # Sharpens edge boundaries
+│   ├── mask_refiner.py      # Refines surface boundaries
 │   ├── perspective_engine.py# Warps tiles into correct perspective
 │   ├── wall_engine.py       # Handles multi-wall perspectives and skirting
 │   ├── lighting_engine.py   # Extracts room shadows and lighting
@@ -188,10 +219,11 @@ buildsy_room_visualizer/
 ├── style.css                # UI styles and responsive layouts
 ├── app.js                   # Frontend controls, canvas, and interactions
 ├── server.py                # FastAPI web server
+├── requirements.txt         # Project dependencies
 ├── auth_drive.py            # Google Drive authorization script
 ├── run.bat                  # One-click Windows launch script
 ├── .gitignore               # Ignored files list
-├── README.md                # Project guide and documentation
+├── README.md                # Project documentation
 └── Floor_Detection_using_SAM_2_n1 (2).ipynb # Research and prototype notebook
 ```
 
