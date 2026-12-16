@@ -37,3 +37,9 @@ token.json
 client_secret*.json
 *.env
 .env
+
+# Customer quote leads (PII)
+leads/
+
+# Internship report, presentation and the scripts that build them
+reports/

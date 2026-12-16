@@ -66,33 +66,32 @@ When planning a room makeover or buying tiles, small sample pieces never give yo
 ### 1. Dual Floor & Wall Tile Remodeling
 - Visualize tiles on the **floor**, on the **walls**, or on **both simultaneously**.
 - Choose from standard layout patterns:
-  - Standard Grid
-  - Staggered (Brick bond)
-  - Herringbone & Double Herringbone
-  - Chevron
-  - Basketweave
-  - Large Monolithic Slabs
-- Customize tile rotation (0° to 90°), tile size/scale, grout thickness, grout color, and surface finish (Matte, Satin, Glossy).
+  - Grid, vertical and diagonal
+  - Brick (half or one-third offset) and diagonal brick
+  - Herringbone and chevron
+  - Basketweave and pinwheel
+  - Large bookmatched slabs
+- Customize tile rotation (0° to 90°), tile size/scale, grout thickness, grout color, and surface finish (Matte, Satin, Polished).
+- Zoom in for a closer look, compare with the original photo, and save the picture or a one-page PDF of the design.
 
 ### 2. Automatic Surface & Furniture Detection
 - **No Manual Tracing Required**: Automatically identifies floors and walls from any uploaded photo.
-- **Protects Room Elements**: Keeps beds, sofas, tables, chairs, wall hangings, and doors in front of the new tiles.
+- **Protects Room Elements**: Keeps people, beds, sofas, tables, kitchen units, appliances, stairs, wall hangings, and doors in front of the new tiles.
 - **Lighting Preservation**: Preserves original room shadows, sunlight falloff, and subtle contact creases along walls and furniture bases.
 
 ### 3. Built-In Tile & Cost Calculator (BOQ)
-- Estimates the room's net square footage (automatically excluding furniture and door areas).
+- Measures the room from the photo, or uses the size you type in, and leaves out doors and windows.
 - Supports standard tile packaging formats:
   - 600×600 mm (4 tiles/box = 15.5 sq.ft)
-  - 300×600 mm (8 tiles/box = 15.5 sq.ft)
-  - 800×800 mm (2 tiles/box = 13.8 sq.ft)
   - 600×1200 mm (2 tiles/box = 15.5 sq.ft)
-  - 200×1200 mm planks (6 tiles/box = 15.5 sq.ft)
-- Choose your wastage percentage (5% standard, 10% staggered, 15% diagonal/herringbone).
+  - 300×600 mm (8 tiles/box = 15.5 sq.ft)
+  - 200×1200 mm planks (5 tiles/box = 12.9 sq.ft)
+- Adds 10% extra for cutting, or 15% for diagonal and herringbone layouts.
 - Provides instant estimates for:
   - Total square footage required
   - Total boxes to purchase
-  - Bags of adhesive and grout required
-  - Materials subtotal, installation estimate, GST (18%), and Grand Total
+  - Adhesive, grout and skirting
+  - Materials subtotal, GST (18%), delivery, and total
 
 ### 4. 60-30-10 Color Matcher
 - Samples the colors of permanent room fixtures (woodwork, doors, furniture, decor).
@@ -103,10 +102,10 @@ When planning a room makeover or buying tiles, small sample pieces never give yo
 - Recommends matching tile packs that harmonize with the room's existing palette.
 
 ### 5. Printable Quote / Proposal PDF
-- Exports a clean, client-ready proposal with before and after comparison images, tile specifications, box counts, and a complete itemized price breakdown.
+- Prints a clean, client-ready proposal with the picture of the new room, tile specifications, box counts, and a complete itemized price breakdown. Choose "Save as PDF" in the print window to send it.
 
 ### 6. Google Drive Tile Catalog Sync
-- Connect a shared Google Drive folder to sync new tile textures directly into the visualizer catalog without touching any code.
+- Connect a shared Google Drive folder, then press **Sync Drive** to add its new tile photos to the catalog without touching any code.
 
 ---
 
@@ -187,6 +186,24 @@ If you want to sync tile textures directly from a shared Google Drive folder:
 
 ---
 
+## Settings
+
+All optional, set as environment variables before starting the server.
+
+| Setting | Default | What it does |
+| :--- | :--- | :--- |
+| `HOST` | `127.0.0.1` | Set to `0.0.0.0` to accept visitors from other computers. |
+| `PORT` | `8000` | Port the website runs on. |
+| `MAX_CONCURRENT_AI` | `1` | Room photos analysed at the same time. One already uses the whole processor, so only raise it on a machine with a GPU or many more cores. Others wait in a queue. |
+| `ALLOWED_ORIGINS` | *(none)* | Other websites allowed to use the API, separated by commas. `buildsy.in`, its subdomains and localhost are always allowed. |
+| `FORWARDED_ALLOW_IPS` | `127.0.0.1` | Address of your proxy or load balancer, if it runs on another machine. Without it every visitor seems to come from the proxy, and they all share one enquiry limit (20 per 10 minutes). |
+| `DEV_TOOLS` | *(off)* | Set to `1`, or start with `run.bat dev`, to show the screens dock and the pipeline inspector. Customers shouldn't see these. |
+| `BUILDSY_LEAD_WEBHOOK_URL` | *(none)* | Address that receives each quote request. They are always saved in `leads/quote_leads.jsonl` too. |
+
+Run a single server process: the queue, the enquiry limit and the remembered rooms are kept in its memory.
+
+---
+
 ## Project Structure
 
 ```text
@@ -205,10 +222,13 @@ buildsy_room_visualizer/
 ├── pipeline/                # Core visualizer logic
 │   ├── segmentation.py      # Finds floor and wall surfaces
 │   ├── depth_engine.py      # Analyzes room angles and depth
+│   ├── labels.py            # What the room model's numbers stand for
 │   ├── occlusion_detector.py # Protects furniture and openings
 │   ├── surface_analyzer.py  # Analyzes existing surface textures
 │   ├── mask_refiner.py      # Refines surface boundaries
-│   ├── perspective_engine.py# Warps tiles into correct perspective
+│   ├── room_geometry.py     # Measures the room and where the camera stood
+│   ├── tile_renderer.py     # Draws tiles at their real size and angle
+│   ├── perspective_engine.py# Finds the floor corners and vanishing point
 │   ├── wall_engine.py       # Handles multi-wall perspectives and skirting
 │   ├── lighting_engine.py   # Extracts room shadows and lighting
 │   ├── compositor.py        # Blends tiles with lighting and finishes
@@ -219,6 +239,7 @@ buildsy_room_visualizer/
 ├── style.css                # UI styles and responsive layouts
 ├── app.js                   # Frontend controls, canvas, and interactions
 ├── server.py                # FastAPI web server
+├── traffic.py               # Queues, limits and upload checks
 ├── requirements.txt         # Project dependencies
 ├── auth_drive.py            # Google Drive authorization script
 ├── run.bat                  # One-click Windows launch script

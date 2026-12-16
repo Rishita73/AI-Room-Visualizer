@@ -4,9 +4,7 @@ Downloads, caches, and indexes tile textures from a shared Google Drive folder
 using either Google Drive API OAuth or public downloads.
 """
 
-import os
 import io
-import re
 from pathlib import Path
 
 SCOPES = ['https://www.googleapis.com/auth/drive.readonly']
@@ -40,40 +38,31 @@ class DriveCatalogSync:
         return None
 
     def sync_catalog(self):
-        """Synchronizes tiles from Google Drive."""
+        """Downloads tiles that are new in the Google Drive folder. Raises an error if Drive can't be reached."""
         service = self.get_api_service()
-        if service:
-            try:
-                from googleapiclient.http import MediaIoBaseDownload
-                print(f"[DriveSync] Syncing with Google Drive API v3 for folder: {self.folder_id}")
-                query = f"'{self.folder_id}' in parents and mimeType contains 'image/' and trashed = false"
-                results = service.files().list(q=query, fields="files(id, name)").execute()
-                files = results.get('files', [])
-                for f in files:
-                    fid = f['id']
-                    fname = f['name']
-                    dest = self.output_dir / fname
-                    if not dest.exists():
-                        req = service.files().get_media(fileId=fid)
-                        fh = io.FileIO(str(dest), 'wb')
-                        downloader = MediaIoBaseDownload(fh, req)
-                        done = False
-                        while not done:
-                            _, done = downloader.next_chunk()
-            except Exception as api_err:
-                print(f"[DriveSync] API sync error: {api_err}")
-        else:
-            try:
-                import gdown
-                gdown.download_folder(
-                    url=self.folder_url,
-                    output=str(self.output_dir),
-                    quiet=True,
-                    use_cookies=False,
-                    remaining_ok=True
-                )
-            except Exception as gdown_err:
-                print(f"[DriveSync] gdown sync info: {gdown_err}")
+        if service is None:
+            # Not signed in (see auth_drive.py): works only if the folder is shared with everyone
+            import gdown
+            gdown.download_folder(url=self.folder_url, output=str(self.output_dir), quiet=True, use_cookies=False)
+            return self.scan_local_catalog()
+
+        from googleapiclient.http import MediaIoBaseDownload
+        print(f"[DriveSync] Syncing with Google Drive API v3 for folder: {self.folder_id}")
+        query = f"'{self.folder_id}' in parents and mimeType contains 'image/' and trashed = false"
+        results = service.files().list(q=query, fields="files(id, name)", pageSize=1000).execute()
+        for f in results.get('files', []):
+            dest = self.output_dir / Path(f['name']).name
+            if dest.exists():
+                continue
+            # Finish the download before giving it its real name, so a dropped
+            # connection can't leave half a tile in the catalogue
+            partial = dest.with_name(dest.name + ".part")
+            with io.FileIO(str(partial), 'wb') as fh:
+                downloader = MediaIoBaseDownload(fh, service.files().get_media(fileId=f['id']))
+                done = False
+                while not done:
+                    _, done = downloader.next_chunk()
+            partial.replace(dest)
 
         return self.scan_local_catalog()
 

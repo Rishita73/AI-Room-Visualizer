@@ -5,7 +5,6 @@ monocular 3D depth geometry, surface texture continuity, and photometric relight
 for both Floors and Walls.
 """
 
-import cv2
 import numpy as np
 from .segmentation import SemanticSegmenter
 from .depth_engine import DepthGeometryEngine
@@ -17,6 +16,8 @@ from .lighting_engine import LightingEngine
 from .compositor import VisualizerCompositor
 from .wall_engine import WallEngine
 from .palette_service import PaletteService
+from .room_geometry import RoomGeometryEngine, fallback_geometry, room_metrics, wall_partition
+from .tile_renderer import RoomPlanes, TileRenderer
 
 class RoomVisualizerPipeline:
     """
@@ -34,6 +35,8 @@ class RoomVisualizerPipeline:
         self.compositor = VisualizerCompositor()
         self.wall_engine = WallEngine()
         self.palette_service = PaletteService()
+        self.geometry_engine = RoomGeometryEngine()
+        self.tile_renderer = TileRenderer()
 
     def process_room(self, image_bgr, tile_bgr=None, tile_config=None, wall_tile_bgr=None, wall_tile_config=None, generate_debug=False):
         """
@@ -45,7 +48,8 @@ class RoomVisualizerPipeline:
           - 'floor_quad': 4-corner perspective ground quad
           - 'wall_quads': List of 4-corner perspective wall quads
           - 'wall_planes': Partitioned physical wall planes
-          - 'room_metrics': Estimated dimensions, sqft, and tile count
+          - 'room_geometry': Camera, scale and room size in metres (see room_geometry.py)
+          - 'room_metrics': Room size and areas in feet; empty when the photo can't be measured
           - 'depth_map': Monocular depth map
           - 'result_bgr': Composite result if floor or wall tile is provided
           - 'debug_stages': Dictionary of visual debug stage images
@@ -114,10 +118,14 @@ class RoomVisualizerPipeline:
             seg_map=seg_map
         )
 
-        # Room Dimension & Material Estimation (Contractor-grade BOQ)
-        room_metrics = self.wall_engine.estimate_room_metrics(
-            floor_quad, clean_wall_mask, W, H, ppm=200.0, floor_mask=final_floor_mask, seg_map=seg_map
-        )
+        # Real-world measurements: camera, scale, room size and areas
+        room = None
+        try:
+            room = self.geometry_engine.measure(image_bgr, seg_map, depth_map, final_floor_mask, clean_wall_mask)
+        except Exception as geo_err:
+            print(f"Room measurement notice: {geo_err}")
+        geometry = room["geometry"] if room else fallback_geometry(final_floor_mask)
+        planes = RoomPlanes(geometry)
 
         # Determine target surfaces
         has_floor = (tile_bgr is not None and (tile_config or {}).get("target_surface", "floor") != "wall")
@@ -125,66 +133,34 @@ class RoomVisualizerPipeline:
         w_cfg = wall_tile_config if wall_tile_config is not None else (tile_config if (tile_config or {}).get("target_surface") == "wall" else {})
         has_wall = (w_tile is not None and np.any(clean_wall_mask))
 
-        # Stage 8b: Suppress and smoothly blur small unidentified clutter on active surfaces only
-        cleaned_image_bgr, clutter_mask = self.occlusion_detector.suppress_and_blur_clutter(
-            image_bgr=image_bgr,
-            seg_map=seg_map,
-            floor_mask=final_floor_mask if has_floor else None,
-            wall_mask=clean_wall_mask if has_wall else None
-        )
-
         # Surface Synthesis & Compositing
         result_bgr = None
-        composite_canvas = cleaned_image_bgr.copy()
+        composite_canvas = image_bgr.copy()
 
-        # Extract Ambient Luminance & Advanced Directional / Contact Shadows from Original Photo
-        lum_map = self.lighting_engine.compute_advanced_floor_shadows(
-            room_bgr=image_bgr,
-            floor_mask=final_floor_mask,
-            seg_map=seg_map,
-            obstacle_mask=obstacle_mask,
-            wall_mask=clean_wall_mask
-        )
-        contact_sh = self.lighting_engine.extract_contact_shadow(image_bgr)
-        floor_footprint = self.lighting_engine.extract_furniture_footprint(seg_map, final_floor_mask, is_wall=False, max_dist=12, obstacle_mask=obstacle_mask)
-
-        corner_x_val = room_box.get("corner_x") if room_box else None
-        wall_lum_map = self.lighting_engine.compute_advanced_wall_shadows(
-            room_bgr=image_bgr,
-            wall_mask=clean_wall_mask,
-            seg_map=seg_map,
-            obstacle_mask=obstacle_mask,
-            floor_mask=final_floor_mask,
-            corner_x=corner_x_val
-        )
-        wall_footprint = self.lighting_engine.extract_furniture_footprint(seg_map, clean_wall_mask, is_wall=True, max_dist=10, obstacle_mask=obstacle_mask)
+        # Ambient light and contact shadows, taken from the original photo
+        if has_floor or has_wall:
+            lum_map = self.lighting_engine.compute_advanced_floor_shadows(
+                room_bgr=image_bgr,
+                floor_mask=final_floor_mask,
+                seg_map=seg_map,
+                obstacle_mask=obstacle_mask,
+                wall_mask=clean_wall_mask
+            )
+            wall_lum_map = self.lighting_engine.compute_advanced_wall_shadows(
+                room_bgr=image_bgr,
+                wall_mask=clean_wall_mask,
+                seg_map=seg_map,
+                obstacle_mask=obstacle_mask,
+                floor_mask=final_floor_mask,
+                corner_x=room_box.get("corner_x") if room_box else None
+            )
 
         # 1. Floor Surface Synthesis
-        f_ppm = 200.0
         if has_floor:
             f_cfg = tile_config or {}
-            f_pattern = f_cfg.get("pattern", "grid")
-            f_gw = f_cfg.get("grout_width", 0)
-            f_gc = f_cfg.get("grout_color", (200, 200, 200))
-            f_scale = f_cfg.get("scale", 1.0)
-            f_tw = f_cfg.get("tile_width_mm", 600.0)
-            f_th = f_cfg.get("tile_height_mm", 600.0)
-            f_ppm = f_cfg.get("pixels_per_meter", 200.0)
             f_shadow = f_cfg.get("shadow_strength", 0.55)
             f_finish = f_cfg.get("finish", "satin")
-            f_slab = bool(f_cfg.get("slab", False))
-
-            f_tx, f_ty, f_pw, f_ph = self.perspective_engine.plan_tiling(
-                floor_quad=floor_quad, W=W, H=H, ppm=f_ppm,
-                tile_w_mm=f_tw, tile_h_mm=f_th, tile_scale=f_scale,
-                is_wall=False
-            )
-            flat_floor = self.perspective_engine.build_surface(
-                tile_bgr=tile_bgr, pw=f_pw, ph=f_ph, tx=f_tx, ty=f_ty,
-                pattern=f_pattern, grout_w=f_gw, grout_col=f_gc,
-                slab=f_slab
-            )
-            warped_floor = self.perspective_engine.warp_to_quad(flat_floor, floor_quad, W, H)
+            warped_floor = self._draw_tiles(planes.floor, final_floor_mask, tile_bgr, f_cfg)
             if generate_debug:
                 debug_stages["8_warped_flooring"] = warped_floor.copy()
 
@@ -198,57 +174,29 @@ class RoomVisualizerPipeline:
                 lighting_map=lighting_map,
                 shadow_strength=f_shadow,
                 finish=f_finish,
-                ao_map=None,
                 fg_alpha=fg_alpha,
                 specular_map=specular_map,
-                luminance_map=lum_map,
-                contact_shadow_map=None,
-                contact_footprint=None
+                luminance_map=lum_map
             )
             result_bgr = composite_canvas
 
         # 2. Wall Surface Synthesis
-        w_tile = wall_tile_bgr if wall_tile_bgr is not None else (tile_bgr if (tile_config or {}).get("target_surface") == "wall" else None)
-        w_cfg = wall_tile_config if wall_tile_config is not None else (tile_config if (tile_config or {}).get("target_surface") == "wall" else {})
-
-        has_wall = False
-        if w_tile is not None and np.any(clean_wall_mask):
-            has_wall = True
-            w_pattern = w_cfg.get("pattern", "grid")
-            w_gw = w_cfg.get("grout_width", 0)
-            w_gc = w_cfg.get("grout_color", (200, 200, 200))
-            w_scale = w_cfg.get("scale", 1.0)
-            w_tw = w_cfg.get("tile_width_mm", 600.0)
-            w_th = w_cfg.get("tile_height_mm", 600.0)
-            w_ppm = w_cfg.get("pixels_per_meter", 200.0)
+        if has_wall:
             w_shadow = w_cfg.get("shadow_strength", 0.55)
             w_finish = w_cfg.get("finish", "satin")
-            w_slab = bool(w_cfg.get("slab", False))
-
-            for plane in (wall_planes or [{"mask": clean_wall_mask, "quad": wall_quads[0]}]):
-                p_mask = plane["mask"]
-                p_quad = plane["quad"]
-                w_tx, w_ty, w_pw, w_ph = self.perspective_engine.plan_tiling(
-                    floor_quad=p_quad, W=W, H=H, ppm=w_ppm,
-                    tile_w_mm=w_tw, tile_h_mm=w_th, tile_scale=w_scale,
-                    is_wall=True
-                )
-                flat_wall = self.perspective_engine.build_surface(
-                    tile_bgr=w_tile, pw=w_pw, ph=w_ph, tx=w_tx, ty=w_ty,
-                    pattern=w_pattern, grout_w=w_gw, grout_col=w_gc,
-                    slab=w_slab
-                )
-                composite_canvas = self.wall_engine.warp_wall_material(
+            which_wall = wall_partition(geometry, W, H)
+            for index in range(3):
+                p_mask = (clean_wall_mask > 0) & (which_wall == index)
+                if not np.any(p_mask):
+                    continue
+                composite_canvas = self.wall_engine.apply_wall_material(
                     room_bgr=composite_canvas,
-                    tile_surface=flat_wall,
-                    dest_quad=p_quad,
+                    material=self._draw_tiles(planes.wall(index), p_mask, w_tile, w_cfg),
                     mask_bool=p_mask,
                     shadow_strength=w_shadow,
                     finish=w_finish,
                     fg_alpha=fg_alpha,
-                    luminance_map=wall_lum_map,
-                    contact_shadow_map=None,
-                    contact_footprint=None
+                    luminance_map=wall_lum_map
                 )
             result_bgr = composite_canvas
 
@@ -258,7 +206,7 @@ class RoomVisualizerPipeline:
                 composite_canvas,
                 floor_mask=final_floor_mask,
                 wall_mask=clean_wall_mask,
-                ppm=f_ppm,
+                geometry=geometry,
                 height_cm=10.0,
                 material="mdf_dark_grey",
                 luminance_map=lum_map,
@@ -291,8 +239,20 @@ class RoomVisualizerPipeline:
             "wall_quads": wall_quads,
             "wall_planes": wall_planes,
             "fg_alpha": fg_alpha,
-            "room_metrics": room_metrics,
+            "room_geometry": geometry,
+            "room_metrics": room_metrics(room),
             "depth_map": depth_map,
             "result_bgr": result_bgr,
             "debug_stages": debug_stages
         }
+
+    def _draw_tiles(self, plane, mask, tile_bgr, cfg):
+        return self.tile_renderer.render(
+            plane, mask > 0, tile_bgr,
+            size_mm=(cfg.get("tile_width_mm", 600.0), cfg.get("tile_height_mm", 600.0)),
+            scale=cfg.get("scale", 1.0),
+            pattern=cfg.get("pattern", "grid"),
+            joint_mm=cfg.get("grout_width", 0),
+            joint_bgr=cfg.get("grout_color", (200, 200, 200)),
+            slab=bool(cfg.get("slab", False)),
+        )

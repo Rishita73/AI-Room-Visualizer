@@ -12,12 +12,6 @@ def rgb_to_hex(rgb: np.ndarray | list[int] | tuple[int, int, int]) -> str:
     arr = np.array(rgb, dtype=np.int32)
     return f"#{int(arr[0]):02x}{int(arr[1]):02x}{int(arr[2]):02x}"
 
-def hex_to_rgb(color_hex: str) -> np.ndarray:
-    text = color_hex.replace("#", "")
-    if len(text) != 6:
-        return np.array([230, 225, 218], dtype=np.uint8)
-    return np.array([int(text[0:2], 16), int(text[2:4], 16), int(text[4:6], 16)], dtype=np.uint8)
-
 class PaletteService:
     def __init__(self):
         pass
