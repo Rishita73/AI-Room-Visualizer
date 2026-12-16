@@ -4,7 +4,6 @@ Run this script once to sign in with your Google account (with Viewer access).
 It generates and saves 'token.json' locally, enabling continuous background sync.
 """
 
-import os
 import sys
 from pathlib import Path
 from google.auth.transport.requests import Request

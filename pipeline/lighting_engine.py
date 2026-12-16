@@ -6,6 +6,8 @@ Decomposes original room illumination to extract ambient lighting, sunlight, and
 import cv2
 import numpy as np
 
+from .labels import BED, CEILING, CLOTHES, WALL_DECOR
+
 def _box_filter(im, r):
     return cv2.boxFilter(im, -1, (2 * r + 1, 2 * r + 1), borderType=cv2.BORDER_REFLECT)
 
@@ -86,9 +88,9 @@ class LightingEngine:
             base_crease = 0.85 + 0.15 * np.clip(dist_wall / 6.0, 0.0, 1.0)
             shadow_mult = np.minimum(shadow_mult, base_crease)
 
-        # 4. Under-Bed Cavity Occlusion (ONLY if a true bed is semantically classified in seg_map == 7)
+        # 4. Under-Bed Cavity Occlusion (ONLY if a true bed is recognised in the photo)
         if seg_map is not None:
-            bed_mask = (seg_map == 7).astype(np.uint8)
+            bed_mask = (seg_map == BED).astype(np.uint8)
             if np.any(bed_mask > 0):
                 dist_bed = cv2.distanceTransform((1 - bed_mask).astype(np.uint8), cv2.DIST_L2, 5)
                 bed_ao = 0.40 + 0.60 * (np.clip(dist_bed / 16.0, 0.0, 1.0) ** 0.8)
@@ -112,7 +114,7 @@ class LightingEngine:
 
         # Semantic casters if seg_map is present
         if seg_map is not None:
-            clothes_mask = (seg_map == 92).astype(np.uint8)
+            clothes_mask = np.isin(seg_map, CLOTHES).astype(np.uint8)
             if np.any(clothes_mask > 0):
                 M_c = np.float32([[1, 0, 2], [0, 1, 8]])
                 sh_c = cv2.warpAffine(clothes_mask, M_c, (W, H))
@@ -120,7 +122,7 @@ class LightingEngine:
                 c_blur = cv2.GaussianBlur(c_reg.astype(np.float32), (11, 11), 0)
                 shadow_mult = np.minimum(shadow_mult, 1.0 - c_blur * 0.35)
 
-            board_mask = np.isin(seg_map, [22, 100, 111, 127]).astype(np.uint8)
+            board_mask = np.isin(seg_map, WALL_DECOR).astype(np.uint8)
             if np.any(board_mask > 0):
                 M_b = np.float32([[1, 0, 1], [0, 1, 6]])
                 sh_b = cv2.warpAffine(board_mask, M_b, (W, H))
@@ -129,8 +131,8 @@ class LightingEngine:
                 shadow_mult = np.minimum(shadow_mult, 1.0 - b_blur * 0.25)
 
             # Ceiling Crease AO
-            if np.any(seg_map == 5):
-                ceil_dist = cv2.distanceTransform((seg_map != 5).astype(np.uint8), cv2.DIST_L2, 3)
+            if np.any(seg_map == CEILING):
+                ceil_dist = cv2.distanceTransform((seg_map != CEILING).astype(np.uint8), cv2.DIST_L2, 3)
                 shadow_mult = np.minimum(shadow_mult, 0.85 + 0.15 * np.clip(ceil_dist / 8.0, 0.0, 1.0))
 
         # Architectural Baseboard Crease AO along bottom baseline meeting floor
@@ -232,47 +234,3 @@ class LightingEngine:
         sigma_val = float(sigma) if (sigma is not None and sigma > 12.0) else max(25.0, float(W) * 0.035)
         luminance_map = cv2.GaussianBlur(co.astype(np.float32) / 255.0, (0, 0), sigmaX=sigma_val)
         return luminance_map
-
-    def extract_contact_shadow(self, room_bgr, sigma=None):
-        """
-        Extracts contact shadow intensity from original room photo while stripping out
-        tile seams and high-frequency surface patterns from beneath furniture.
-        """
-        H, W = room_bgr.shape[:2]
-        gray = cv2.cvtColor(room_bgr, cv2.COLOR_BGR2GRAY)
-
-        # Close dark grout lines and seams inside shadow zones
-        k_seam = max(9, int(W * 0.015) | 1)
-        elem = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k_seam, k_seam))
-        closed = cv2.morphologyEx(gray, cv2.MORPH_CLOSE, elem)
-
-        sigma_val = float(sigma) if (sigma is not None and sigma > 6.0) else max(8.0, float(W) * 0.012)
-        contact_shadow = cv2.GaussianBlur(closed.astype(np.float32) / 255.0, (0, 0), sigmaX=sigma_val)
-        return contact_shadow
-
-    def extract_furniture_footprint(self, seg_map, surface_mask, is_wall=False, max_dist=12, obstacle_mask=None):
-        """
-        Identifies the physical contact-shadow footprint directly beneath/adjacent to objects
-        (bed, boxes, footwear on floor; clothes, whiteboard on wall) within 5-12px of contact edge.
-        Supports direct fallback to obstacle_mask or foreground alpha matte.
-        """
-        H, W = surface_mask.shape[:2]
-        if is_wall:
-            casters = np.isin(seg_map, [22, 92, 100, 111, 127]).astype(np.uint8) if seg_map is not None else np.zeros((H, W), dtype=np.uint8)
-        else:
-            casters = np.isin(seg_map, [7, 41, 115, 138, 142]).astype(np.uint8) if seg_map is not None else np.zeros((H, W), dtype=np.uint8)
-
-        if not np.any(casters > 0) and obstacle_mask is not None and np.any(obstacle_mask > 0):
-            casters = (obstacle_mask > 0).astype(np.uint8)
-
-        if not np.any(casters > 0):
-            return np.zeros((H, W), dtype=np.float32)
-
-        dist = cv2.distanceTransform((1 - casters).astype(np.uint8), cv2.DIST_L2, 5)
-        footprint_norm = np.clip(dist / float(max_dist), 0.0, 1.0)
-        footprint_weight = (1.0 - footprint_norm) ** 1.5
-        footprint_weight[surface_mask == 0] = 0.0
-        footprint_weight[casters > 0] = 0.0
-        return footprint_weight.astype(np.float32)
-
-

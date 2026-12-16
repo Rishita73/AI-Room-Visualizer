@@ -11,15 +11,10 @@ document.addEventListener('DOMContentLoaded', () => {
     // Active States
     let currentScreen = 'screen-hero';
     let activeRoom = null;
-    let activeTile = null;
-    
+
     // Canvas & Contexts
     const canvas = document.getElementById('visualizer-canvas');
     const ctx = canvas.getContext('2d');
-    
-    // Offscreen Canvas for advanced loop tiling & compositing
-    const offscreenCanvas = document.createElement('canvas');
-    const offCtx = offscreenCanvas.getContext('2d');
     
     // Compare Canvases (Before / After Split view)
     const compareCanvasBefore = document.getElementById('compare-canvas-before');
@@ -33,65 +28,44 @@ document.addEventListener('DOMContentLoaded', () => {
     const outlineSvg = document.getElementById('outline-svg');
     
     // Image Loader Cache
-    const imageCache = {
-        roomImage: new Image(),
-        maskImage: new Image(),
-        tileImage: new Image(),
-        wallMaskImage: new Image(),
-        wallTileImage: new Image()
-    };
+    const imageCache = { roomImage: new Image() };
     
+    // Layout settings every room starts with, kept separately for the floor and the walls
+    const LAYOUT_DEFAULTS = {
+        scale: 0.18, rotation: 0, brightness: 1.0, shadowStrength: 0.55,
+        pattern: 'grid', groutWidth: 0, groutColor: '#ffffff', finish: 'matte', slab: 0,
+    };
+    function layoutDefaults() {
+        const settings = {};
+        Object.entries(LAYOUT_DEFAULTS).forEach(([key, value]) => {
+            settings[key] = value;
+            settings[`wall${key[0].toUpperCase()}${key.slice(1)}`] = value;
+        });
+        return settings;
+    }
+
     // Tiling Engine parameters & state
     let visualizerState = {
-        target: 'floor', // 'floor' or 'wall'
-        // Floor parameters
-        scale: 0.18,
-        rotation: 0,
-        brightness: 1.0,
-        pattern: 'grid',
-        groutWidth: 0,
-        groutColor: '#cccccc',
-        finish: 'matte',
-        slab: 0,
-        shadowStrength: 0.55,
-        tilesX: 6,
-        tilesY: 5,
-        maskDataUrl: null,
+        target: 'floor', // the surface being edited: 'floor' or 'wall'
+
+        // Layout settings (scale, pattern, wallScale, wallPattern...) are added from LAYOUT_DEFAULTS
+        ...layoutDefaults(),
         polygon: [],
-        floorQuad: [],
-        
-        // Wall parameters
-        wallScale: 0.18,
-        wallRotation: 0,
-        wallBrightness: 1.0,
-        wallPattern: 'grid',
-        wallGroutWidth: 0,
-        wallGroutColor: '#cccccc',
-        wallFinish: 'matte',
-        wallSlab: 0,
-        wallShadowStrength: 0.55,
-        wallTilesX: 5,
-        wallTilesY: 7,
-        wallMaskDataUrl: null,
-        wallPolygon: [],
-        wallQuads: [],
-        
+
         mode: 'design', // 'design' or 'compare'
-        activeFloorTileId: 'tile-1',
-        activeWallTileId: null,
-        zoom: 1.0,
-        
+
         // Server-rendered composited image (Option B)
         serverRenderedImage: null,
         
-        // Detected area info
-        floorArea: null,
-        wallArea: null,
-        detectedObstacles: {},
+        // Room measurements (from /api/segment); null until this room is measured
+        roomMetrics: null,
+        roomStatus: 'measuring', // 'measuring', 'ready' or 'failed'
 
-        // Room perspective (from /api/segment)
-        pixelsPerMeter: 0,
-        perspective: null,
+        // Camera, scale and walls behind those measurements; sent back so tiles are drawn at real size
+        roomGeometry: null,
+
+        // Sizes the customer typed in (feet); null means use the estimate from the photo
+        customerSize: { width: null, length: null, height: null },
     };
 
     // Parse "… | 600 x 900 mm" -> {w:600, h:900}; falls back to 600x600.
@@ -101,6 +75,53 @@ document.addEventListener('DOMContentLoaded', () => {
         return { w: 600, h: 600 };
     }
     
+    // What each catalogue photo shows, so one tile can be cut out of it at its true size.
+    // crop:    the part of the photo that is tile, as fractions (left, top, right, bottom),
+    //          leaving out printed names and reflections
+    // tiles:   how many tiles that part shows (across, down); one if left out
+    // checker: those tiles alternate like a chessboard
+    // fixed:   the tile has a pattern that must line up, so it is never turned or flipped
+    // uneven:  the photo is brighter on one side
+    const WHOLE_PHOTO = { crop: [0, 0, 1, 1] };
+    const TILE_PHOTO_GUIDES = {
+        'tile_1.png': WHOLE_PHOTO, 'tile_2.png': WHOLE_PHOTO, 'tile_3.png': WHOLE_PHOTO, 'tile_4.png': WHOLE_PHOTO,
+        'tile_5.png': WHOLE_PHOTO, 'tile_6.png': WHOLE_PHOTO, 'tile_7.png': WHOLE_PHOTO,
+        'WhatsApp Image 2026-07-23 at 17.59.28 (1).jpeg': { crop: [0.502, 0.5, 0.995, 0.992], fixed: true },
+        'WhatsApp Image 2026-07-23 at 17.59.29 (6).jpeg': { crop: [0.503, 0.503, 0.997, 0.993], fixed: true, uneven: true },
+        'WhatsApp Image 2026-07-23 at 17.59.29 (7).jpeg': { crop: [0.493, 0.5, 0.985, 0.995], fixed: true },
+        'WhatsApp Image 2026-07-23 at 17.59.29 (8).jpeg': { crop: [0.505, 0.505, 0.995, 0.995], fixed: true },
+        'WhatsApp Image 2026-07-23 at 17.59.30 (6).jpeg': { crop: [0.507, 0.505, 0.995, 0.995], fixed: true },
+        'WhatsApp Image 2026-07-23 at 17.59.30 (7).jpeg': { crop: [0.508, 0.496, 0.997, 0.997], fixed: true },
+        'WhatsApp Image 2026-07-23 at 17.59.30 (8).jpeg': { crop: [0.505, 0.005, 0.995, 0.995], tiles: [1, 2], checker: true },
+        'WhatsApp Image 2026-07-23 at 17.59.31 (5).jpeg': { crop: [0.5, 0.0, 0.995, 0.995], tiles: [1, 2], fixed: true },
+        'WhatsApp Image 2026-07-23 at 17.59.31 (6).jpeg': { crop: [0.495, 0.505, 0.985, 0.985], fixed: true },
+        'WhatsApp Image 2026-07-23 at 17.59.31 (7).jpeg': { crop: [0.507, 0.005, 0.995, 0.99], tiles: [1, 2], checker: true },
+        'WhatsApp Image 2026-07-23 at 17.59.31 (8).jpeg': { crop: [0.5, 0.505, 0.998, 0.997], fixed: true },
+        'WhatsApp Image 2026-07-23 at 17.59.32 (3).jpeg': { crop: [0.505, 0.003, 0.993, 0.99], tiles: [1, 2], checker: true, fixed: true },
+        'WhatsApp Image 2026-07-23 at 17.59.32 (4).jpeg': { crop: [0.507, 0.005, 0.995, 0.995], tiles: [1, 2], checker: true },
+        'WhatsApp Image 2026-07-23 at 17.59.32 (5).jpeg': { crop: [0.505, 0.005, 0.985, 0.985], tiles: [1, 2], checker: true },
+        'WhatsApp Image 2026-07-23 at 17.59.33 (4).jpeg': { crop: [0.5, 0.495, 0.995, 0.995], fixed: true },
+        'WhatsApp Image 2026-07-23 at 17.59.33 (5).jpeg': { crop: [0.01, 0.52, 0.98, 0.985] },
+        'WhatsApp Image 2026-07-23 at 17.59.33 (6).jpeg': { crop: [0.01, 0.53, 0.98, 0.985] },
+        'WhatsApp Image 2026-07-23 at 17.59.33 (7).jpeg': { crop: [0.01, 0.52, 0.98, 0.985] },
+        'WhatsApp Image 2026-07-23 at 17.59.34 (3).jpeg': { crop: [0.01, 0.51, 0.98, 0.985] },
+        'WhatsApp Image 2026-07-23 at 17.59.34 (4).jpeg': { crop: [0.01, 0.51, 0.98, 0.985] },
+        'WhatsApp Image 2026-07-23 at 17.59.34 (5).jpeg': { crop: [0.01, 0.51, 0.98, 0.985] },
+        'WhatsApp Image 2026-07-23 at 17.59.35 (3).jpeg': { crop: [0.01, 0.515, 0.98, 0.985] },
+        'WhatsApp Image 2026-07-23 at 17.59.35 (4).jpeg': { crop: [0.035, 0.235, 0.97, 0.925] },
+        'WhatsApp Image 2026-07-23 at 17.59.35 (5).jpeg': { crop: [0.035, 0.125, 0.97, 0.905] },
+        'WhatsApp Image 2026-07-23 at 17.59.36 (2).jpeg': { crop: [0.035, 0.19, 0.97, 0.915] },
+    };
+
+    // Adds a tile's real size, and how to cut it out of its photo, to a visualize request
+    function appendTileDetails(fd, surface, tile) {
+        const mm = parseTileMM(tile.specs);
+        fd.append(`${surface}_tile_wmm`, mm.w);
+        fd.append(`${surface}_tile_hmm`, mm.h);
+        const guide = TILE_PHOTO_GUIDES[(tile.img || '').split('/').pop()];
+        if (guide) fd.append(`${surface}_tile_guide`, JSON.stringify(guide));
+    }
+
     // Debounce timer for server calls
     let visualizeDebounceTimer = null;
     
@@ -108,6 +129,10 @@ document.addEventListener('DOMContentLoaded', () => {
     let cachedRoomBlob = null;
     let cachedFloorMaskBlob = null;
     let cachedFloorFgBlob = null;
+    let cachedWallMaskBlob = null;
+
+    // Numbers behind the quote on screen, kept as numbers so leads never re-read them from text
+    let currentEstimate = { netSqft: 0, boxes: 0, adhesiveBags: 0, total: 0 };
 
     // Curated Preset Rooms
     const roomsData = [
@@ -543,7 +568,7 @@ document.addEventListener('DOMContentLoaded', () => {
             surface: "both",
             finish: "matte",
             price: 145,
-            img: "assets/materials/drive_sync/WhatsApp Image 2026-07-23 at 17.59.29 (5).jpeg",
+            img: "assets/materials/drive_sync/WhatsApp Image 2026-07-23 at 17.59.28 (1).jpeg",
             specs: "600x600 mm • Porcelain"
         },
         {
@@ -836,13 +861,11 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     ];
 
-    let TILE_CATALOG = materialsData;
-
     // Default setups
     activeRoom = roomsData[0];
     let activeFloorTile = materialsData[0];
     let activeWallTile = null;
-    activeTile = activeFloorTile;
+    const tileOn = (surface) => surface === 'wall' ? activeWallTile : activeFloorTile;
 
     // --- Screen Manager ---
     function showScreen(screenId) {
@@ -865,6 +888,8 @@ document.addEventListener('DOMContentLoaded', () => {
         
         if (screenId === 'screen-hero') {
             document.getElementById('nav-home').classList.add('active');
+        } else if (screenId === 'screen-dashboard') {
+            document.getElementById('nav-visualizer').classList.add('active');
         } else if (screenId === 'screen-workspace') {
             document.getElementById('nav-visualizer').classList.add('active');
             setTimeout(() => {
@@ -934,6 +959,17 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // --- Content Generators ---
     function initDynamicUI() {
+        // Room cards can be reached with Tab and chosen with Enter or Space
+        function actLikeButton(card) {
+            card.tabIndex = 0;
+            card.setAttribute('role', 'button');
+            card.addEventListener('keydown', (e) => {
+                if (e.key !== 'Enter' && e.key !== ' ') return;
+                e.preventDefault();
+                card.click();
+            });
+        }
+
         // 1. Populate Rooms Grid in Dashboard
         function populateRoomsDashboard(filter = 'all') {
             const dashboardPresets = document.getElementById('dashboard-presets-grid');
@@ -953,6 +989,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     loadRoom(room);
                     showScreen('screen-workspace');
                 });
+                actLikeButton(card);
                 dashboardPresets.appendChild(card);
             });
         }
@@ -978,6 +1015,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     card.classList.add('active');
                     loadRoom(room);
                 });
+                actLikeButton(card);
                 roomsContainer.appendChild(card);
             });
         }
@@ -1007,10 +1045,10 @@ document.addEventListener('DOMContentLoaded', () => {
         // 3. Populate Materials Grid in Sidebar
         populateMaterials('all');
 
-        // Material Catalog Filtering chips
-        document.querySelectorAll('.material-filters .filter-chip').forEach(chip => {
+        // Material Catalog Filtering chips (the Rooms tab has its own set of chips)
+        document.querySelectorAll('.filter-chip[data-filter]').forEach(chip => {
             chip.addEventListener('click', () => {
-                document.querySelectorAll('.material-filters .filter-chip').forEach(c => c.classList.remove('active'));
+                document.querySelectorAll('.filter-chip[data-filter]').forEach(c => c.classList.remove('active'));
                 chip.classList.add('active');
                 populateMaterials(chip.dataset.filter);
             });
@@ -1053,7 +1091,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
         filtered.forEach(mat => {
             const card = document.createElement('div');
-            card.className = `product-card ${activeTile && mat.id === activeTile.id ? 'active' : ''}`;
+            card.className = `product-card ${mat.id === tileOn(visualizerState.target)?.id ? 'active' : ''}`;
             card.dataset.id = mat.id;
             card.innerHTML = `
                 <div class="product-card-img-wrapper">
@@ -1094,7 +1132,134 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     // --- Visualizer Logic ---
-    async function loadRoom(room) {
+    // Every room load gets a number. Replies that belong to an older load are dropped,
+    // so a slow answer can't overwrite the room now on screen.
+    let roomLoadSeq = 0;
+
+    function loadImage(src) {
+        return new Promise((resolve, reject) => {
+            const img = new Image();
+            img.onload = () => resolve(img);
+            img.onerror = () => reject(new Error(`Could not load image: ${String(src).slice(0, 80)}`));
+            img.src = src;
+        });
+    }
+
+    // Turns a customer's photo upright and shrinks it to the size the AI works at, so a
+    // phone doesn't re-send a multi-megabyte original with every tile change.
+    const MAX_ROOM_PHOTO_PX = 1280;
+    async function prepareRoomPhoto(file) {
+        const url = URL.createObjectURL(file);
+        try {
+            const photo = await loadImage(url); // the browser applies the rotation tag here
+            const scale = Math.min(1, MAX_ROOM_PHOTO_PX / Math.max(photo.naturalWidth, photo.naturalHeight));
+            const tmp = document.createElement('canvas');
+            tmp.width = Math.max(1, Math.round(photo.naturalWidth * scale));
+            tmp.height = Math.max(1, Math.round(photo.naturalHeight * scale));
+            const tmpCtx = tmp.getContext('2d');
+            tmpCtx.fillStyle = '#ffffff'; // transparent PNGs would otherwise turn black
+            tmpCtx.fillRect(0, 0, tmp.width, tmp.height);
+            tmpCtx.imageSmoothingQuality = 'high';
+            tmpCtx.drawImage(photo, 0, 0, tmp.width, tmp.height);
+            const blob = await new Promise(resolve => tmp.toBlob(resolve, 'image/jpeg', 0.92));
+            if (!blob) throw new Error('Could not prepare the photo');
+            return blob;
+        } finally {
+            URL.revokeObjectURL(url);
+        }
+    }
+
+    // ---- Talking to the server ----
+
+    function pause(ms, signal) {
+        return new Promise((resolve, reject) => {
+            const timer = setTimeout(resolve, ms);
+            signal?.addEventListener('abort', () => { clearTimeout(timer); reject(signal.reason); }, { once: true });
+        });
+    }
+
+    // Sends a request and returns the reply. When the server is full it waits and tries again.
+    // Errors carry `status` and, when the server explained the problem, a `message` fit to show.
+    async function callServer(url, options = {}, onBusy = null) {
+        for (let attempt = 1; ; attempt++) {
+            const res = await fetch(url, options);
+            if (res.ok) return res.json();
+            if (res.status === 503 && attempt < 10) {
+                if (onBusy) onBusy();
+                const seconds = Math.min(15, Number(res.headers.get('Retry-After')) || 5);
+                await pause(seconds * 1000 * (0.8 + Math.random() * 0.5), options.signal);
+                continue;
+            }
+            const reply = await res.json().catch(() => ({}));
+            const error = new Error(typeof reply.detail === 'string' ? reply.detail : '');
+            error.status = res.status;
+            throw error;
+        }
+    }
+
+    // True when the server turned down what was sent, so sending it again won't help
+    const wasRefused = (error) => error.status >= 400 && error.status < 500;
+
+    // The server's own explanation when there is one
+    const explain = (error, otherwise) => (error.status && error.message) || otherwise;
+
+    // A message under the photo, with a "Try again" button when there is something to retry
+    const noticeBox = document.getElementById('workspace-notice');
+    const noticeRetry = document.getElementById('workspace-notice-retry');
+    let noticeAction = null;
+    function showNotice(text, retry = null) {
+        document.getElementById('workspace-notice-text').textContent = text;
+        noticeAction = retry;
+        noticeRetry.hidden = !retry;
+        noticeBox.hidden = false;
+    }
+    function hideNotice() {
+        noticeBox.hidden = true;
+    }
+    noticeRetry.addEventListener('click', () => {
+        hideNotice();
+        if (noticeAction) noticeAction();
+    });
+
+    // Requests in progress, cancelled as soon as their answer is no longer wanted
+    let roomRequest = null;
+    let tilesRequest = null;
+
+    function cancelVisualization() {
+        clearTimeout(visualizeDebounceTimer);
+        currentVisualizeSeq++;
+        tilesRequest?.abort();
+        showCanvasShimmer(false);
+    }
+
+    // Forget everything detected, measured or rendered for the previous room
+    function clearRoomAnalysis() {
+        cancelVisualization();
+        roomRequest?.abort();
+        hideNotice();
+
+        cachedRoomBlob = null;
+        cachedFloorMaskBlob = null;
+        cachedFloorFgBlob = null;
+        cachedWallMaskBlob = null;
+
+        visualizerState.serverRenderedImage = null;
+        visualizerState.polygon = [];
+        visualizerState.roomMetrics = null;
+        visualizerState.roomStatus = 'measuring';
+        visualizerState.roomGeometry = null;
+        visualizerState.customerSize = { width: null, length: null, height: null };
+        wastageChoice = null;
+
+        if (outlineSvg) outlineSvg.innerHTML = '';
+        updateBOQCalculator();
+    }
+
+    // Loads a preset room, or the customer's own photo when `uploadedFile` is given
+    async function loadRoom(room, uploadedFile = null) {
+        const seq = ++roomLoadSeq;
+        const isStale = () => seq !== roomLoadSeq;
+
         activeRoom = room;
         document.getElementById('workspace-room-name').textContent = room.name;
         document.getElementById('workspace-room-sub').textContent = room.sub;
@@ -1105,87 +1270,66 @@ document.addEventListener('DOMContentLoaded', () => {
             else c.classList.remove('active');
         });
 
+        clearRoomAnalysis();
+        view.level = 0;
+
         // Show Loading Overlay
         const loading = document.getElementById('workspace-loading');
+        const loadingText = document.getElementById('loading-text');
+        if (loadingText) loadingText.textContent = uploadedFile ? 'Analyzing Custom Room...' : 'Analyzing Room Layout...';
         if (loading) loading.style.display = 'flex';
-        
+        const loadingNote = document.getElementById('loading-note');
+        loadingNote.textContent = 'AI is detecting floor & wall boundaries';
+        const slowTimer = setTimeout(() => {
+            if (!isStale()) loadingNote.textContent = 'Still working. This is taking a little longer than usual.';
+        }, 15000);
+        roomRequest = new AbortController();
+        const { signal } = roomRequest;
+
+        let roomImage = null;
+        let roomBlob = null;
         try {
-            await new Promise((resolve, reject) => {
-                imageCache.roomImage.onload = resolve;
-                imageCache.roomImage.onerror = reject;
-                imageCache.roomImage.src = room.img;
-            });
-            
+            if (uploadedFile) {
+                roomBlob = await prepareRoomPhoto(uploadedFile);
+                room.img = room.cardImg = URL.createObjectURL(roomBlob);
+            }
+            roomImage = await loadImage(room.img);
+            if (isStale()) return;
+            imageCache.roomImage = roomImage;
             resizeCanvasToFit();
             renderVisualizer();
             
-            // Upload current preset image to Python backend
-            const response = await fetch(room.img);
-            const blob = await response.blob();
-            
-            // Cache room blob for /api/visualize calls
-            cachedRoomBlob = blob;
-            cachedFloorMaskBlob = null;
-            cachedWallMaskBlob = null;
-            visualizerState.serverRenderedImage = null;
+            if (!roomBlob) roomBlob = await (await fetch(room.img)).blob();
+            if (isStale()) return;
             
             const formData = new FormData();
-            formData.append('file', blob, 'room.png');
+            formData.append('file', roomBlob, 'room.jpg');
             
-            const apiRes = await fetch('/api/segment', {
-                method: 'POST',
-                body: formData
+            const data = await callServer('/api/segment', { method: 'POST', body: formData, signal }, () => {
+                if (isStale()) return;
+                clearTimeout(slowTimer);
+                loadingNote.textContent = 'Lots of people are designing right now. Your photo is in the queue.';
             });
+            if (isStale()) return;
             
-            if (!apiRes.ok) throw new Error('API segment call failed');
-            
-            const data = await apiRes.json();
-            
-            // Load transparent floor & wall masks
-            if (data.floor_mask) {
-                await new Promise((resolve) => {
-                    imageCache.maskImage.onload = resolve;
-                    imageCache.maskImage.onerror = resolve;
-                    imageCache.maskImage.src = data.floor_mask;
-                });
-                visualizerState.maskDataUrl = data.floor_mask;
-                cachedFloorMaskBlob = dataUrlToBlob(data.floor_mask);
-            }
+            // Cache blobs for /api/visualize calls
+            cachedRoomBlob = roomBlob;
+            cachedFloorMaskBlob = data.floor_mask ? dataUrlToBlob(data.floor_mask) : null;
             cachedFloorFgBlob = data.floor_fg_mask ? dataUrlToBlob(data.floor_fg_mask) : null;
             cachedWallMaskBlob = data.wall_mask ? dataUrlToBlob(data.wall_mask) : null;
             
+            const hasMetrics = !!(data.room_metrics && data.room_metrics.floor_area_sqft);
             visualizerState.polygon = data.floor_polygon || [];
-            visualizerState.floorQuad = data.floor_quad || [];
-            visualizerState.wallQuads = data.wall_quads || [];
-            visualizerState.wallPlanes = data.wall_planes || [];
-            visualizerState.roomMetrics = data.room_metrics || {};
-            visualizerState.floorArea = data.floor_area || null;
-            visualizerState.wallArea = data.wall_area || (data.room_metrics ? { net_sqft: data.room_metrics.net_wall_sqft, total_sqft: data.room_metrics.gross_wall_sqft } : null);
-            visualizerState.detectedObstacles = data.detected_obstacles || {};
-            visualizerState.pixelsPerMeter = data.pixels_per_meter || 0;
-            visualizerState.perspective = data.perspective || null;
+            visualizerState.roomMetrics = hasMetrics ? data.room_metrics : null;
+            visualizerState.roomStatus = hasMetrics ? 'ready' : 'failed';
+            visualizerState.roomGeometry = data.room_geometry || null;
 
-            // Auto-populate Metric Room Estimator if metrics returned
-            if (data.room_metrics && data.room_metrics.width_ft && data.room_metrics.depth_ft) {
-                const lenInput = document.getElementById('calc-length');
-                const widInput = document.getElementById('calc-width');
-                if (lenInput) lenInput.value = data.room_metrics.depth_ft;
-                if (widInput) widInput.value = data.room_metrics.width_ft;
-                updateCostCalculator();
-            }
-            
-            // Update area information panel
-            updateAreaPanel();
-            if (typeof updateCoveragePanel === 'function') updateCoveragePanel();
-
-            // Update 60-30-10 Palette and Contractor BOQ
-            if (data.palette && typeof updatePaletteUI === 'function') {
+            // Update 60-30-10 palette and contractor BOQ / quote
+            if (data.palette) {
                 visualizerState.palette = data.palette;
                 updatePaletteUI(data.palette);
             }
-            if (data.room_metrics && typeof updateBOQCalculator === 'function') {
-                updateBOQCalculator(data.room_metrics);
-            }
+            updateBOQCalculator();
 
             // Render outline for active floor
             drawOutlineSVG(data.floor_polygon, data.width, data.height);
@@ -1197,65 +1341,68 @@ document.addEventListener('DOMContentLoaded', () => {
             }
             
         } catch (err) {
+            if (isStale()) return;
             console.error('Error loading room or segmentation:', err);
+            // Never leave the previous room's photo under the new room's name
+            if (!roomImage) imageCache.roomImage = new Image();
+            cachedRoomBlob = roomBlob;
+            visualizerState.roomStatus = 'failed';
+            updateBOQCalculator();
             renderVisualizer();
+            if (uploadedFile && !roomImage) {
+                alert("This photo couldn't be opened. Please try a JPG or PNG photo.");
+            } else {
+                showNotice(explain(err, "We couldn't analyse this room. Please check your connection."),
+                    wasRefused(err) ? null : () => loadRoom(room, uploadedFile));
+            }
         } finally {
-            if (loading) loading.style.display = 'none';
+            clearTimeout(slowTimer);
+            if (!isStale() && loading) loading.style.display = 'none';
         }
     }
 
     function selectTile(mat) {
-        if (visualizerState.activeSurface === 'wall') {
-            activeWallTile = mat;
-            visualizerState.activeWallTileId = mat.id;
-            activeTile = activeWallTile;
-            
-            if (imageCache.wallTileImage && imageCache.wallTileImage.src && imageCache.wallTileImage.src.endsWith(mat.img)) {
-                requestServerVisualization();
-            } else {
-                imageCache.wallTileImage = new Image();
-                imageCache.wallTileImage.onload = () => {
-                    requestServerVisualization();
-                };
-                imageCache.wallTileImage.src = mat.img;
-            }
-        } else {
-            activeFloorTile = mat;
-            visualizerState.activeFloorTileId = mat.id;
-            activeTile = activeFloorTile;
-            
-            if (imageCache.tileImage.complete && imageCache.tileImage.src && imageCache.tileImage.src.endsWith(mat.img)) {
-                requestServerVisualization();
-            } else {
-                imageCache.tileImage.onload = () => {
-                    requestServerVisualization();
-                };
-                imageCache.tileImage.src = mat.img;
-            }
-        }
+        if (visualizerState.target === 'wall') activeWallTile = mat;
+        else activeFloorTile = mat;
 
-        // Update Bottom selected swatch footer
-        const currentMat = visualizerState.activeSurface === 'wall' ? activeWallTile : activeFloorTile;
-        if (currentMat) {
-            document.getElementById('selected-material-img').src = currentMat.img;
-            document.getElementById('selected-material-brand').textContent = currentMat.brand;
-            document.getElementById('selected-material-name').textContent = currentMat.name;
-            document.getElementById('selected-material-price').textContent = `₹${currentMat.price} / sq.ft`;
-        } else {
-            document.getElementById('selected-material-img').src = 'assets/placeholder.png';
-            document.getElementById('selected-material-brand').textContent = '-';
-            document.getElementById('selected-material-name').textContent = 'No tile selected';
-            document.getElementById('selected-material-price').textContent = '';
-        }
-        
-        // Highlight corresponding product card
-        const currentId = visualizerState.activeSurface === 'wall' ? visualizerState.activeWallTileId : visualizerState.activeFloorTileId;
+        refreshSelectionUI();
+        requestServerVisualization();
+    }
+
+    // Applies a matching floor and wall tile together (style packs, palette suggestions)
+    function applyTilePair(floorMat, wallMat, floorFinish, wallFinish) {
+        activeFloorTile = floorMat;
+        activeWallTile = wallMat;
+        visualizerState.finish = floorFinish;
+        visualizerState.wallFinish = wallFinish;
+
+        updateFinishButtonsUI(visualizerState.target === 'wall' ? wallFinish : floorFinish);
+
+        showPanelTab('tab-materials'); // shows the active selection
+        refreshSelectionUI();
+        requestServerVisualization();
+    }
+
+    // Shows the selected tile in the footer, catalogue and estimates
+    function refreshSelectionUI() {
+        boxChoice = null; // a newly picked tile comes in its own box
+        if (scaleVal) scaleVal.textContent = shownTileSize(visualizerState.target);
+        showSelectedTile();
+        updateBOQCalculator();
+    }
+
+    // The footer card and the highlighted catalogue card, for the surface being edited
+    function showSelectedTile() {
+        const tile = tileOn(visualizerState.target);
+        document.getElementById('selected-material-img').src = tile ? tile.img : 'assets/placeholder.png';
+        setText('selected-material-brand', tile ? tile.brand : (visualizerState.target === 'wall' ? 'Walls' : 'Floor'));
+        setText('selected-material-name', tile ? tile.name : 'No tile applied');
+        setText('selected-material-price', tile ? `₹${tile.price} / sq.ft` : 'Shown as in your photo');
         document.querySelectorAll('.product-card').forEach(c => {
-            if (c.dataset.id === currentId) c.classList.add('active');
-            else c.classList.remove('active');
+            c.classList.toggle('active', c.dataset.id === tile?.id);
         });
     }
-    
+
     // ============================================================
     // SERVER-SIDE VISUALIZATION
     // ============================================================
@@ -1267,17 +1414,48 @@ document.addEventListener('DOMContentLoaded', () => {
     }
     
     let currentVisualizeSeq = 0;
+
+    // Loaded tile images by URL. Failed loads are forgotten so they can be retried.
+    const tileImages = new Map();
+    function loadTileImage(tile) {
+        if (!tileImages.has(tile.img)) {
+            const pending = loadImage(tile.img);
+            pending.catch(() => tileImages.delete(tile.img));
+            tileImages.set(tile.img, pending);
+        }
+        return tileImages.get(tile.img);
+    }
     
+    // The tile's own photo file, fetched once. Re-encoding it from the page can take seconds.
+    const tileFiles = new Map();
+    async function loadTileFile(tile, image) {
+        if (!tileFiles.has(tile.img)) {
+            let file = null;
+            try {
+                const res = await fetch(tile.img);
+                if (res.ok) file = await res.blob();
+            } catch (e) { /* fall through to the copy on the page */ }
+            if (!file || !file.size) file = await imageToBlob(image);
+            if (!file) return null;
+            tileFiles.set(tile.img, file);
+        }
+        return tileFiles.get(tile.img);
+    }
+
     // Core function: POST room + floor_tile + wall_tile + params to /api/visualize
     async function requestServerVisualization() {
+        tilesRequest?.abort();
         const seq = ++currentVisualizeSeq;
+        hideNotice();
         if (!cachedRoomBlob) {
             console.warn('[Visualize] No cached room blob yet.');
             renderVisualizer();
             return;
         }
         
-        if (!activeFloorTile && !activeWallTile) {
+        const floorTile = activeFloorTile;
+        const wallTile = activeWallTile;
+        if (!floorTile && !wallTile) {
             visualizerState.serverRenderedImage = null;
             renderVisualizer();
             return;
@@ -1286,11 +1464,19 @@ document.addEventListener('DOMContentLoaded', () => {
         showCanvasShimmer(true);
         
         try {
+            // Wait for the images of the tiles that are selected right now, so a render
+            // can never go out with a blank or previously selected tile.
+            const [floorTileImage, wallTileImage] = await Promise.all([
+                floorTile ? loadTileImage(floorTile) : null,
+                wallTile ? loadTileImage(wallTile) : null,
+            ]);
+            if (seq !== currentVisualizeSeq) return;
+
             const fd = new FormData();
             fd.append('room', cachedRoomBlob, 'room.jpg');
             
-            if (activeFloorTile) {
-                const floorTileBlob = await imageToBlob(imageCache.tileImage);
+            if (floorTile) {
+                const floorTileBlob = await loadTileFile(floorTile, floorTileImage);
                 if (floorTileBlob) {
                     fd.append('floor_tile', floorTileBlob, 'floor_tile.jpg');
                     fd.append('floor_scale',           visualizerState.scale);
@@ -1301,44 +1487,39 @@ document.addEventListener('DOMContentLoaded', () => {
                     fd.append('floor_grout_color',     visualizerState.groutColor);
                     fd.append('floor_finish',          visualizerState.finish);
                     fd.append('floor_shadow_strength', visualizerState.shadowStrength);
-                    fd.append('floor_tiles_x',         visualizerState.tilesX);
-                    fd.append('floor_tiles_y',         visualizerState.tilesY);
-                    const fmm = parseTileMM(activeFloorTile && activeFloorTile.specs);
-                    fd.append('floor_tile_wmm',        fmm.w);
-                    fd.append('floor_tile_hmm',        fmm.h);
+                    appendTileDetails(fd, 'floor', floorTile);
                     fd.append('floor_slab',            visualizerState.slab ? 1 : 0);
                 }
             }
 
-            if (activeWallTile && cachedWallMaskBlob) {
-                const wallTileBlob = await imageToBlob(imageCache.wallTileImage);
+            if (wallTile && cachedWallMaskBlob) {
+                const wallTileBlob = await loadTileFile(wallTile, wallTileImage);
                 if (wallTileBlob) {
                     fd.append('wall_tile', wallTileBlob, 'wall_tile.jpg');
-                    fd.append('wall_scale', visualizerState.wallScale !== undefined ? visualizerState.wallScale : visualizerState.scale);
-                    fd.append('wall_rotation', visualizerState.wallRotation !== undefined ? visualizerState.wallRotation : 0);
-                    fd.append('wall_brightness', visualizerState.wallBrightness !== undefined ? visualizerState.wallBrightness : 1.0);
-                    fd.append('wall_finish', visualizerState.wallFinish || visualizerState.finish || 'satin');
-                    fd.append('wall_pattern', visualizerState.wallPattern || visualizerState.pattern || 'grid');
-                    fd.append('wall_grout_width', visualizerState.wallGroutWidth !== undefined ? visualizerState.wallGroutWidth : 0);
-                    fd.append('wall_grout_color', visualizerState.wallGroutColor || '#ffffff');
-                    fd.append('wall_shadow_strength', visualizerState.wallShadowStrength !== undefined ? visualizerState.wallShadowStrength : 0.55);
+                    fd.append('wall_scale', visualizerState.wallScale);
+                    fd.append('wall_rotation', visualizerState.wallRotation);
+                    fd.append('wall_brightness', visualizerState.wallBrightness);
+                    fd.append('wall_finish', visualizerState.wallFinish);
+                    fd.append('wall_pattern', visualizerState.wallPattern);
+                    fd.append('wall_grout_width', visualizerState.wallGroutWidth);
+                    fd.append('wall_grout_color', visualizerState.wallGroutColor);
+                    fd.append('wall_shadow_strength', visualizerState.wallShadowStrength);
                     fd.append('wall_slab', visualizerState.wallSlab ? 1 : 0);
+                    appendTileDetails(fd, 'wall', wallTile);
                 }
             }
             
+            // Encoding the tiles takes a moment; stop if the room or tile changed meanwhile
+            if (seq !== currentVisualizeSeq) return;
+
             if (cachedFloorMaskBlob) fd.append('floor_mask', cachedFloorMaskBlob, 'floor_mask.png');
             if (cachedFloorFgBlob)   fd.append('floor_fg_mask', cachedFloorFgBlob, 'floor_fg.png');
             if (cachedWallMaskBlob)  fd.append('wall_mask', cachedWallMaskBlob, 'wall_mask.png');
-            fd.append('floor_quad',  JSON.stringify(visualizerState.floorQuad));
-            fd.append('pixels_per_meter', visualizerState.pixelsPerMeter || 0);
+            const geometry = correctedRoomGeometry();
+            if (geometry) fd.append('room_geometry', JSON.stringify(geometry));
             
-            const res = await fetch('/api/visualize', {
-                method: 'POST',
-                body: fd,
-            });
-            
-            if (!res.ok) throw new Error(`/api/visualize returned ${res.status}`);
-            const data = await res.json();
+            tilesRequest = new AbortController();
+            const data = await callServer('/api/visualize', { method: 'POST', body: fd, signal: tilesRequest.signal });
             
             // If another request or reset happened while waiting, ignore this response
             if (seq !== currentVisualizeSeq || (!activeFloorTile && !activeWallTile)) {
@@ -1350,11 +1531,12 @@ document.addEventListener('DOMContentLoaded', () => {
             renderVisualizer();
             
         } catch (err) {
-            console.error('[Visualize] Server render failed, falling back to client render:', err);
-            if (seq === currentVisualizeSeq) {
-                visualizerState.serverRenderedImage = null;
-                renderVisualizer();
-            }
+            if (seq !== currentVisualizeSeq) return; // cancelled: a newer choice is on its way
+            console.error('[Visualize] Server render failed:', err);
+            visualizerState.serverRenderedImage = null;
+            renderVisualizer();
+            showNotice(explain(err, "The tiles couldn't be drawn. Please check your connection."),
+                wasRefused(err) ? null : requestServerVisualization);
         } finally {
             if (seq === currentVisualizeSeq) {
                 showCanvasShimmer(false);
@@ -1366,16 +1548,18 @@ document.addEventListener('DOMContentLoaded', () => {
     function debouncedVisualize(delayMs = 280) {
         clearTimeout(visualizeDebounceTimer);
         visualizeDebounceTimer = setTimeout(requestServerVisualization, delayMs);
-        if (typeof updateCoveragePanel === 'function') updateCoveragePanel();
+        updateCostCalculator();
     }
-    
+
     // Helper: canvas Image element → Blob (Lossless high-resolution PNG)
     function imageToBlob(imgEl) {
         return new Promise((resolve) => {
+            // An image that hasn't loaded would become a blank tile, which renders black
+            if (!imgEl || !imgEl.naturalWidth) return resolve(null);
             try {
                 const tmp = document.createElement('canvas');
-                tmp.width  = imgEl.naturalWidth  || 512;
-                tmp.height = imgEl.naturalHeight || 512;
+                tmp.width  = imgEl.naturalWidth;
+                tmp.height = imgEl.naturalHeight;
                 tmp.getContext('2d').drawImage(imgEl, 0, 0);
                 tmp.toBlob(resolve, 'image/png');
             } catch (e) {
@@ -1404,84 +1588,96 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     }
 
-    
-    // Area info panel updater
-    function updateAreaPanel() {
-        const panel = document.getElementById('area-info-panel');
-        if (!panel) return;
-        
-        const fa = visualizerState.floorArea;
-        const wa = visualizerState.wallArea;
-        const obs = visualizerState.detectedObstacles;
-        
-        let html = '';
-        
-        if (fa) {
-            const obstacleList = Object.entries(fa.obstacles || {});
-            html += `
-                <div class="area-row">
-                    <span class="area-label">🟧 Floor Area</span>
-                    <span class="area-value">${fa.net_sqft} sq.ft</span>
-                </div>
-                <div class="area-sub">Total: ${fa.total_sqft} sq.ft</div>`;
-            if (obstacleList.length > 0) {
-                html += `<div class="area-sub area-obstacles">Excluding: ${obstacleList.map(([k,v]) => `${k} (${v} sq.ft)`).join(', ')}</div>`;
-            }
-        }
-        if (wa) {
-            const obstacleList = Object.entries(wa.obstacles || {});
-            html += `
-                <div class="area-row" style="margin-top:8px">
-                    <span class="area-label">🟦 Wall Area</span>
-                    <span class="area-value">${wa.net_sqft} sq.ft</span>
-                </div>
-                <div class="area-sub">Total: ${wa.total_sqft} sq.ft</div>`;
-            if (obstacleList.length > 0) {
-                html += `<div class="area-sub area-obstacles">Excluding: ${obstacleList.map(([k,v]) => `${k} (${v} sq.ft)`).join(', ')}</div>`;
-            }
-        }
-        
-        const obsKeys = Object.keys(obs);
-        if (obsKeys.length > 0) {
-            html += `<div class="area-sub area-obstacles" style="margin-top:8px">🔍 Detected: ${obsKeys.join(', ')}</div>`;
-        }
-        
-        if (!html) html = '<div class="area-sub">Area data will appear after room is analyzed.</div>';
-        panel.innerHTML = html;
+    // Below this width the workspace stacks and the photo stays pinned above the tiles (see style.css)
+    const stackedLayout = window.matchMedia('(max-width: 968px)');
+
+    function maxPhotoHeight(availableWidth) {
+        const screenHeight = document.documentElement.clientHeight;
+        if (stackedLayout.matches && screenHeight <= 500) return screenHeight * 0.8; // phone held sideways
+        if (stackedLayout.matches) return screenHeight * 0.45; // leaves room for the tiles below
+        return availableWidth * 0.75;
     }
 
+    // Sizes the picture frame to the photo's own shape, so nothing is stretched or cropped
     function resizeCanvasToFit() {
-        const container = canvas.parentElement;
-        if (!container) return;
-        
-        const rect = container.getBoundingClientRect();
-        const width = rect.width;
-        const height = rect.width * 0.75;
-        const dpr = Math.min(window.devicePixelRatio || 1, 2);
-        
-        canvas.width = Math.round(width * dpr);
-        canvas.height = Math.round(height * dpr);
-        canvas.style.width = `${width}px`;
-        canvas.style.height = `${height}px`;
-        
-        offscreenCanvas.width = canvas.width;
-        offscreenCanvas.height = canvas.height;
-        
-        compareCanvasBefore.width = canvas.width;
-        compareCanvasBefore.height = canvas.height;
-        compareCanvasBefore.style.width = `${width}px`;
-        compareCanvasBefore.style.height = `${height}px`;
+        const stage = document.getElementById('canvas-stage');
+        const frame = stage.querySelector('.canvas-outer-container');
+        const stageStyle = getComputedStyle(stage);
+        const visibleWidth = stage.clientWidth - parseFloat(stageStyle.paddingLeft) - parseFloat(stageStyle.paddingRight);
+        // On other screens the stage is hidden; still draw at a usable size for the PDF quote
+        const isVisible = visibleWidth > 0;
+        const available = isVisible ? visibleWidth : 960;
 
-        compareCanvasAfter.width = canvas.width;
-        compareCanvasAfter.height = canvas.height;
-        compareCanvasAfter.style.width = `${width}px`;
-        compareCanvasAfter.style.height = `${height}px`;
-        
-        const wrapper = document.querySelector('.split-slider-wrapper');
-        if (wrapper) {
-            wrapper.style.height = `${height}px`;
+        const photo = imageCache.roomImage;
+        const ratio = photo.naturalWidth ? photo.naturalWidth / photo.naturalHeight : 4 / 3;
+        const width = Math.round(Math.min(available, maxPhotoHeight(available) * ratio));
+        const height = Math.round(width / ratio);
+        // At least as detailed as the photo itself, for zooming in and for the saved image
+        const detail = Math.max(Math.min(window.devicePixelRatio || 1, 2), (imageCache.roomImage.naturalWidth || 0) / width);
+
+        [canvas, compareCanvasBefore, compareCanvasAfter].forEach(c => {
+            c.width = Math.round(width * detail);
+            c.height = Math.round(height * detail);
+            c.style.width = `${width}px`;
+            c.style.height = `${height}px`;
+        });
+
+        if (isVisible) {
+            frame.style.width = `${width}px`;
+            frame.style.height = `${height}px`;
+            // Lets the panel tabs pin themselves right below the photo
+            document.getElementById('workspace-container').style.setProperty('--photo-height', `${stage.offsetHeight}px`);
+            applyZoom();
         }
     }
+
+    // --- Zoom buttons: a closer look at the photo, which can then be dragged around ---
+    const ZOOM_LEVELS = [1, 1.5, 2, 3];
+    const photoFrame = document.querySelector('.canvas-outer-container');
+    const designLayer = document.getElementById('canvas-container-design');
+    const zoomInBtn = document.getElementById('toolbar-zoom-in');
+    const zoomOutBtn = document.getElementById('toolbar-zoom-out');
+    const view = { level: 0, x: 0, y: 0 };
+
+    function applyZoom() {
+        const zoom = ZOOM_LEVELS[view.level];
+        // Never show anything past the edge of the photo
+        const clamp = (offset, size) => Math.max(-size * (zoom - 1) / 2, Math.min(size * (zoom - 1) / 2, offset));
+        view.x = clamp(view.x, photoFrame.clientWidth);
+        view.y = clamp(view.y, photoFrame.clientHeight);
+        photoFrame.style.setProperty('--zoom', zoom);
+        photoFrame.classList.toggle('zoomed', zoom > 1);
+        const transform = zoom > 1 ? `translate(${view.x}px, ${view.y}px) scale(${zoom})` : '';
+        [designLayer, document.querySelector('.split-slider-wrapper')].forEach(layer => { layer.style.transform = transform; });
+        zoomInBtn.disabled = view.level === ZOOM_LEVELS.length - 1;
+        zoomOutBtn.disabled = view.level === 0;
+    }
+
+    function changeZoom(step) {
+        const before = ZOOM_LEVELS[view.level];
+        view.level = Math.max(0, Math.min(ZOOM_LEVELS.length - 1, view.level + step));
+        // Keep the same spot in the middle
+        const ratio = ZOOM_LEVELS[view.level] / before;
+        view.x *= ratio;
+        view.y *= ratio;
+        applyZoom();
+    }
+    zoomInBtn.addEventListener('click', () => changeZoom(1));
+    zoomOutBtn.addEventListener('click', () => changeZoom(-1));
+
+    let dragFrom = null;
+    designLayer.addEventListener('pointerdown', (e) => {
+        if (view.level === 0 || e.button !== 0 || e.target.closest('.canvas-hotspot')) return;
+        dragFrom = { x: e.clientX - view.x, y: e.clientY - view.y };
+        designLayer.setPointerCapture(e.pointerId);
+    });
+    designLayer.addEventListener('pointermove', (e) => {
+        if (!dragFrom) return;
+        view.x = e.clientX - dragFrom.x;
+        view.y = e.clientY - dragFrom.y;
+        applyZoom();
+    });
+    ['pointerup', 'pointercancel'].forEach(type => designLayer.addEventListener(type, () => { dragFrom = null; }));
 
     // Core workspace compositor — draws photorealistic server-rendered image
     function renderVisualizer() {
@@ -1494,15 +1690,18 @@ document.addEventListener('DOMContentLoaded', () => {
         
         // If we have a server-rendered composite image, draw that on top
         if (visualizerState.serverRenderedImage) {
+            const renderedSrc = visualizerState.serverRenderedImage;
             const serverImg = new Image();
             serverImg.onload = () => {
+                // The room or tile may have changed while this image was decoding
+                if (renderedSrc !== visualizerState.serverRenderedImage) return;
                 ctx.clearRect(0, 0, W, H);
                 ctx.drawImage(serverImg, 0, 0, W, H);
                 if (visualizerState.mode === 'compare') {
                     updateCompareCanvases();
                 }
             };
-            serverImg.src = visualizerState.serverRenderedImage;
+            serverImg.src = renderedSrc;
             const outlineSvg = document.getElementById('outline-svg');
             if (outlineSvg) outlineSvg.style.display = 'none';
             return;
@@ -1571,7 +1770,7 @@ document.addEventListener('DOMContentLoaded', () => {
             document.getElementById('mode-compare-btn').classList.add('active');
             
             updateCompareCanvases();
-            initCompareSlider();
+            setComparePosition(50);
         } else {
             visualizerState.mode = 'design';
             designContainer.style.display = 'block';
@@ -1599,205 +1798,182 @@ document.addEventListener('DOMContentLoaded', () => {
         compareCtxBefore.drawImage(rightImg, 0, 0, W, H);
     }
 
-    function initCompareSlider() {
-        compareAfterWrapper.style.width = '50%';
-        splitSliderBar.style.left = '50%';
-        
-        const dw = canvas.style.width || (canvas.parentElement ? `${canvas.parentElement.clientWidth}px` : '100%');
-        const dh = canvas.style.height || (canvas.parentElement ? `${canvas.parentElement.clientHeight}px` : '100%');
-        compareCanvasAfter.style.width = dw;
-        compareCanvasAfter.style.height = dh;
-        compareCanvasBefore.style.width = dw;
-        compareCanvasBefore.style.height = dh;
+    function setComparePosition(percentage) {
+        compareAfterWrapper.style.width = `${percentage}%`;
+        splitSliderBar.style.left = `${percentage}%`;
+        splitSliderBar.setAttribute('aria-valuenow', Math.round(percentage));
+    }
+    splitSliderBar.addEventListener('keydown', (e) => {
+        const step = { ArrowLeft: -5, ArrowRight: 5 }[e.key];
+        if (!step) return;
+        e.preventDefault();
+        setComparePosition(Math.max(0, Math.min(100, Number(splitSliderBar.getAttribute('aria-valuenow')) + step)));
+    });
 
-        let isDragging = false;
-        
-        function moveSlider(clientX) {
-            const rect = compareCanvasBefore.getBoundingClientRect();
-            const x = clientX - rect.left;
-            let percentage = (x / rect.width) * 100;
-            percentage = Math.max(0, Math.min(percentage, 100));
-            
-            compareAfterWrapper.style.width = `${percentage}%`;
-            splitSliderBar.style.left = `${percentage}%`;
-        }
+    const compareSlider = document.querySelector('.split-slider-wrapper');
+    let isComparing = false;
 
-        const sliderWrapper = document.querySelector('.split-slider-wrapper');
-        sliderWrapper.addEventListener('mousedown', (e) => {
-            isDragging = true;
-            moveSlider(e.clientX);
-        });
-
-        window.addEventListener('mousemove', (e) => {
-            if (!isDragging) return;
-            moveSlider(e.clientX);
-        });
-
-        window.addEventListener('mouseup', () => {
-            isDragging = false;
-        });
-
-        sliderWrapper.addEventListener('touchstart', (e) => {
-            isDragging = true;
-            if (e.touches && e.touches[0]) {
-                moveSlider(e.touches[0].clientX);
-            }
-        });
-
-        window.addEventListener('touchmove', (e) => {
-            if (!isDragging) return;
-            if (e.touches && e.touches[0]) {
-                moveSlider(e.touches[0].clientX);
-            }
-        });
-
-        window.addEventListener('touchend', () => {
-            isDragging = false;
-        });
+    function dragCompareSlider(e) {
+        const rect = compareSlider.getBoundingClientRect();
+        setComparePosition(Math.max(0, Math.min(100, (e.clientX - rect.left) / rect.width * 100)));
     }
 
-    // --- Exporter Functionalities ---
-    
-    // 1. Download JPEG Screenshot
-    const screenshotBtn = document.getElementById('toolbar-screenshot');
-    if (screenshotBtn) {
-        screenshotBtn.addEventListener('click', () => {
-            const dataUrl = canvas.toDataURL('image/jpeg', 0.95);
-            const link = document.createElement('a');
-            link.download = `room-design-${activeRoom.id}-${activeTile.id}.jpg`;
-            link.href = dataUrl;
-            document.body.appendChild(link);
-            link.click();
-            document.body.removeChild(link);
-        });
-    }
+    // Pointer events cover mouse, touch and pen. CSS `touch-action: pan-y` keeps vertical
+    // swipes scrolling the page while sideways drags move the slider.
+    compareSlider.addEventListener('pointerdown', (e) => {
+        if (e.button !== 0) return;
+        isComparing = true;
+        compareSlider.setPointerCapture(e.pointerId);
+        dragCompareSlider(e);
+    });
+    compareSlider.addEventListener('pointermove', (e) => {
+        if (isComparing) dragCompareSlider(e);
+    });
+    ['pointerup', 'pointercancel'].forEach(type => {
+        compareSlider.addEventListener(type, () => { isComparing = false; });
+    });
 
-    // 2. Export PDF Catalog / Design Sheet
-    const exportCatalogBtn = document.getElementById('toolbar-export-catalog');
-    if (exportCatalogBtn) {
-        exportCatalogBtn.addEventListener('click', exportDesignCatalogSheet);
-    }
+    // --- Saving the design ---
 
-    function exportDesignCatalogSheet() {
-        // Create a large A4 vertical canvas (1240 x 1754 px for nice resolution)
-        const pdfCanvas = document.createElement('canvas');
-        pdfCanvas.width = 1200;
-        pdfCanvas.height = 1600;
-        const pCtx = pdfCanvas.getContext('2d');
-
-        // Background
-        pCtx.fillStyle = '#ffffff';
-        pCtx.fillRect(0, 0, 1200, 1600);
-
-        // Header
-        pCtx.fillStyle = '#0f172a'; // slate 900
-        pCtx.font = 'bold 36px "Plus Jakarta Sans"';
-        pCtx.fillText('VISIONROOM AI', 80, 100);
-        
-        pCtx.fillStyle = '#64748b'; // slate 500
-        pCtx.font = '600 16px "Plus Jakarta Sans"';
-        pCtx.fillText('AUTOMATED MATERIALS SPECIFICATION & DESIGN SHEET', 80, 130);
-
-        // Header Line divider
-        pCtx.strokeStyle = '#e2e8f0';
-        pCtx.lineWidth = 2;
-        pCtx.beginPath();
-        pCtx.moveTo(80, 160);
-        pCtx.lineTo(1120, 160);
-        pCtx.stroke();
-
-        // 1. Draw Final Rendered Room Image (scale it to fit ~1040 width)
-        const renderW = 1040;
-        const renderH = 780; // 4:3
-        pCtx.drawImage(canvas, 80, 200, renderW, renderH);
-
-        // Border around room render
-        pCtx.strokeStyle = '#cbd5e1';
-        pCtx.strokeRect(80, 200, renderW, renderH);
-
-        // 2. Applied Material Swatch section
-        pCtx.fillStyle = '#f8fafc';
-        pCtx.fillRect(80, 1030, 480, 450);
-        pCtx.strokeRect(80, 1030, 480, 450);
-
-        // Draw Swatch tile
-        pCtx.drawImage(imageCache.tileImage, 120, 1070, 150, 150);
-        pCtx.strokeStyle = '#cbd5e1';
-        pCtx.strokeRect(120, 1070, 150, 150);
-
-        // Material description labels
-        pCtx.fillStyle = '#0f172a';
-        pCtx.font = 'bold 22px "Plus Jakarta Sans"';
-        pCtx.fillText(activeTile.brand, 120, 1260);
-
-        pCtx.fillStyle = '#334155';
-        pCtx.font = '600 18px "Plus Jakarta Sans"';
-        pCtx.fillText(activeTile.name, 120, 1295);
-
-        pCtx.fillStyle = '#10b981'; // emerald
-        pCtx.font = 'bold 20px "Plus Jakarta Sans"';
-        pCtx.fillText(`Material Cost: ₹${activeTile.price} / sq.ft`, 120, 1335);
-
-        pCtx.fillStyle = '#64748b';
-        pCtx.font = '13px "Plus Jakarta Sans"';
-        pCtx.fillText('Applied Surface: Flooring', 120, 1380);
-        pCtx.fillText(`Layout Finish: ${visualizerState.finish.toUpperCase()}`, 120, 1405);
-
-        // 3. Technical Parameters / Specifications section
-        pCtx.fillStyle = '#f8fafc';
-        pCtx.fillRect(600, 1030, 520, 450);
-        pCtx.strokeStyle = '#cbd5e1';
-        pCtx.strokeRect(600, 1030, 520, 450);
-
-        pCtx.fillStyle = '#0f172a';
-        pCtx.font = 'bold 22px "Plus Jakarta Sans"';
-        pCtx.fillText('Tiling Engine Alignment Parameters', 640, 1080);
-
-        const specsTable = [
-            ['Space Preset', activeRoom.name],
-            ['Tiling Pattern', visualizerState.pattern === 'brick' ? 'Brick Offset (50%)' : 'Standard Grid'],
-            ['Tiling Size (Scale)', `${visualizerState.scale.toFixed(2)}x`],
-            ['Tiling Angle (Rotation)', `${visualizerState.rotation}°`],
-            ['Grout Width', `${visualizerState.groutWidth}px`],
-            ['Grout Line Color', visualizerState.groutColor],
-            ['Generated Area Estimate', `${document.getElementById('result-area').textContent}`],
-            ['Total Project Cost Est.', `${document.getElementById('result-total').textContent}`]
-        ];
-
-        let startY = 1140;
-        specsTable.forEach(([key, val]) => {
-            pCtx.fillStyle = '#64748b';
-            pCtx.font = '600 15px "Plus Jakarta Sans"';
-            pCtx.fillText(key, 640, startY);
-
-            pCtx.fillStyle = '#0f172a';
-            pCtx.font = 'bold 15px "Plus Jakarta Sans"';
-            pCtx.fillText(val, 880, startY);
-
-            // Row dividers
-            pCtx.strokeStyle = '#e2e8f0';
-            pCtx.lineWidth = 1;
-            pCtx.beginPath();
-            pCtx.moveTo(640, startY + 12);
-            pCtx.lineTo(1080, startY + 12);
-            pCtx.stroke();
-
-            startY += 40;
-        });
-
-        // Footer note
-        pCtx.fillStyle = '#94a3b8';
-        pCtx.font = '600 13px "Plus Jakarta Sans"';
-        pCtx.fillText('THIS SPECIFICATION SHEET IS AUTO-GENERATED BY VISIONROOM AI DESIGN TOOL FOR ROUGH LOGISTICS PLANNING.', 80, 1530);
-
-        // Convert to dataUrl and trigger download
-        const pdfDataUrl = pdfCanvas.toDataURL('image/png');
+    function downloadFile(blob, extension) {
+        const names = [activeRoom.name, activeFloorTile?.name, activeWallTile?.name].filter(Boolean);
         const link = document.createElement('a');
-        link.download = `VisionRoom-Catalog-${activeRoom.id}-${activeTile.id}.png`;
-        link.href = pdfDataUrl;
+        link.download = `VisionRoom ${names.join(' ')}`.replace(/[^a-z0-9]+/gi, '-') + `.${extension}`;
+        link.href = URL.createObjectURL(blob);
         document.body.appendChild(link);
         link.click();
-        document.body.removeChild(link);
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+    }
+    const canvasToJpeg = (source, quality) => new Promise(resolve => source.toBlob(resolve, 'image/jpeg', quality));
+
+    // 1. The picture on its own
+    document.getElementById('toolbar-screenshot').addEventListener('click', async () => {
+        downloadFile(await canvasToJpeg(canvas, 0.95), 'jpg');
+    });
+
+    // 2. A one-page PDF: the picture, the tiles used and the estimate
+    document.getElementById('toolbar-export-catalog').addEventListener('click', async () => {
+        downloadFile(await pageToPdf(await drawDesignSheet()), 'pdf');
+    });
+
+    // Draws a tile's photo as a square, without the packaging or captions some photos include
+    function drawSwatch(pCtx, image, tile, x, y, size) {
+        const [x0, y0, x1, y1] = TILE_PHOTO_GUIDES[(tile.img || '').split('/').pop()]?.crop || [0, 0, 1, 1];
+        const w = (x1 - x0) * image.naturalWidth;
+        const h = (y1 - y0) * image.naturalHeight;
+        const side = Math.min(w, h);
+        pCtx.drawImage(image, x0 * image.naturalWidth + (w - side) / 2, y0 * image.naturalHeight + (h - side) / 2, side, side, x, y, size, size);
+        pCtx.strokeStyle = '#cbd5e1';
+        pCtx.strokeRect(x, y, size, size);
+    }
+
+    async function drawDesignSheet() {
+        const page = document.createElement('canvas'); // A4 shape
+        page.width = 1240;
+        page.height = 1754;
+        const pCtx = page.getContext('2d');
+        const left = 80;
+        const width = page.width - 2 * left;
+        const write = (text, x, y, font, color, maxWidth) => {
+            pCtx.font = `${font} "Plus Jakarta Sans", sans-serif`;
+            pCtx.fillStyle = color;
+            pCtx.fillText(text, x, y, maxWidth);
+        };
+        const box = (y, height) => {
+            pCtx.fillStyle = '#f8fafc';
+            pCtx.fillRect(left, y, width, height);
+            pCtx.strokeStyle = '#cbd5e1';
+            pCtx.lineWidth = 2;
+            pCtx.strokeRect(left, y, width, height);
+        };
+
+        pCtx.fillStyle = '#ffffff';
+        pCtx.fillRect(0, 0, page.width, page.height);
+        write('VISIONROOM AI', left, 100, 'bold 36px', '#0f172a');
+        write(`Design sheet · ${activeRoom.name}`, left, 134, '600 18px', '#64748b', 800);
+        write(new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }), left + width - 120, 134, '600 18px', '#64748b', 120);
+
+        // The picture as it is on screen
+        const frameH = 780;
+        const fit = Math.min(width / canvas.width, frameH / canvas.height);
+        pCtx.drawImage(canvas, left + (width - canvas.width * fit) / 2, 170, canvas.width * fit, canvas.height * fit);
+        let y = 170 + canvas.height * fit + 30;
+
+        // One card for each surface with a new tile
+        const surfaces = ['floor', 'wall'].filter(tileOn);
+        for (const surface of surfaces) {
+            const tile = tileOn(surface);
+            const setting = (name) => visualizerState[surface === 'wall' ? `wall${name[0].toUpperCase()}${name.slice(1)}` : name];
+            box(y, 210);
+            drawSwatch(pCtx, await loadTileImage(tile), tile, left + 25, y + 25, 160);
+            write(surface === 'wall' ? 'WALL TILE' : 'FLOOR TILE', left + 215, y + 50, 'bold 15px', '#4f46e5');
+            write(tile.name, left + 215, y + 85, 'bold 24px', '#0f172a', 400);
+            write(tile.brand, left + 215, y + 115, '600 17px', '#334155', 400);
+            write(tile.specs || '', left + 215, y + 143, '600 15px', '#64748b', 400);
+            write(`₹${tile.price} / sq.ft`, left + 215, y + 180, 'bold 20px', '#059669', 400);
+            [
+                ['Layout', layoutName(surface)],
+                ['Tile size', shownTileSize(surface)],
+                ['Angle', `${setting('rotation')}°`],
+                ['Grout', setting('groutWidth') ? `${setting('groutWidth')} mm` : 'None'],
+                ['Finish', ({ matte: 'Matte', satin: 'Satin' })[setting('finish')] || 'Polished'],
+            ].forEach(([label, value], i) => {
+                write(label, left + 660, y + 45 + i * 34, '600 16px', '#64748b');
+                write(value, left + 780, y + 45 + i * 34, 'bold 16px', '#0f172a', 280);
+            });
+            y += 230;
+        }
+
+        const estimate = calculateEstimate(tiledSurfaces());
+        box(y, 110);
+        if (!surfaces.length) {
+            write('No tiles applied. This is the original room.', left + 25, y + 62, '600 18px', '#334155', width - 50);
+        } else if (!estimate.room.measured) {
+            write('Enter your room size in the app to get an estimate.', left + 25, y + 62, '600 18px', '#334155', width - 50);
+        } else {
+            const { size } = estimate.room;
+            [
+                ['Room size', `${size.width} × ${size.length} × ${size.height} ft`],
+                ['Area to tile', `${estimate.netSqft} sq.ft`],
+                ['Tiles', `${estimate.boxes} boxes`],
+                ['Estimated total', rupees(estimate.total)],
+            ].forEach(([label, value], i) => {
+                write(label, left + 25 + i * 265, y + 45, '600 16px', '#64748b');
+                write(value, left + 25 + i * 265, y + 80, 'bold 21px', '#0f172a', 250);
+            });
+            write(`Room size: ${roomSizeSource()}. Includes adhesive, grout, skirting, 18% GST and delivery.`, left, y + 142, '600 15px', '#64748b', width);
+        }
+        write('A guide for planning. Please measure your room before ordering.', left, page.height - 50, '600 15px', '#94a3b8', width);
+        return page;
+    }
+
+    // Wraps a drawn page in a PDF file. A PDF is a numbered list of objects, then a table
+    // saying how many bytes into the file each one starts.
+    async function pageToPdf(page) {
+        const picture = await canvasToJpeg(page, 0.93);
+        const [w, h] = [595.28, 841.89]; // A4 in points
+        const draw = `q ${w} 0 0 ${h} 0 0 cm /Pic Do Q`;
+        const objects = [
+            ['<< /Type /Catalog /Pages 2 0 R >>'],
+            ['<< /Type /Pages /Kids [3 0 R] /Count 1 >>'],
+            [`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${w} ${h}] /Resources << /XObject << /Pic 5 0 R >> >> /Contents 4 0 R >>`],
+            [`<< /Length ${draw.length} >>\nstream\n${draw}\nendstream`],
+            [`<< /Type /XObject /Subtype /Image /Width ${page.width} /Height ${page.height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${picture.size} >>\nstream\n`, picture, '\nendstream'],
+        ];
+        const parts = ['%PDF-1.4\n'];
+        let size = parts[0].length;
+        const add = (part) => { parts.push(part); size += part.size ?? part.length; };
+        const starts = objects.map((object, i) => {
+            const start = size;
+            [`${i + 1} 0 obj\n`, ...object, '\nendobj\n'].forEach(add);
+            return start;
+        });
+        const table = size;
+        add(`xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`);
+        starts.forEach(start => add(`${String(start).padStart(10, '0')} 00000 n \n`));
+        add(`trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${table}\n%%EOF`);
+        return new Blob(parts, { type: 'application/pdf' });
     }
 
     // --- Control Sliders Listeners ---
@@ -1808,6 +1984,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const currentScale = isFloor ? visualizerState.scale : visualizerState.wallScale;
         const currentRotation = isFloor ? visualizerState.rotation : visualizerState.wallRotation;
         const currentBrightness = isFloor ? visualizerState.brightness : visualizerState.wallBrightness;
+        const currentShadow = isFloor ? visualizerState.shadowStrength : visualizerState.wallShadowStrength;
         const currentGroutWidth = isFloor ? visualizerState.groutWidth : visualizerState.wallGroutWidth;
         const currentGroutColor = isFloor ? visualizerState.groutColor : visualizerState.wallGroutColor;
         const currentPattern = isFloor ? visualizerState.pattern : visualizerState.wallPattern;
@@ -1816,25 +1993,25 @@ document.addEventListener('DOMContentLoaded', () => {
         
         if (scaleSlider) {
             scaleSlider.value = currentScale;
-            let label = 'Default';
-            if (currentScale < 0.1) label = 'XS';
-            else if (currentScale < 0.15) label = 'Small';
-            else if (currentScale < 0.22) label = 'Default';
-            else if (currentScale < 0.32) label = 'Large';
-            else label = 'XL';
-            scaleVal.textContent = label;
+            scaleVal.textContent = shownTileSize(visualizerState.target);
         }
         if (rotSlider) {
             rotSlider.value = currentRotation;
             rotVal.textContent = `${currentRotation}°`;
         }
         if (brightSlider) {
-            brightSlider.value = currentBrightness;
-            brightVal.textContent = `${currentBrightness}%`;
+            const brightPct = Math.round(currentBrightness * 100);
+            brightSlider.value = brightPct;
+            brightVal.textContent = `${brightPct}%`;
+        }
+        if (shadowSlider) {
+            const shadowPct = Math.round(currentShadow * 100);
+            shadowSlider.value = shadowPct;
+            shadowVal.textContent = `${shadowPct}%`;
         }
         if (groutWidthSlider) {
             groutWidthSlider.value = currentGroutWidth;
-            groutWidthVal.textContent = currentGroutWidth === 0 ? 'None' : `${currentGroutWidth}`;
+            groutWidthVal.textContent = currentGroutWidth === 0 ? 'None' : `${currentGroutWidth} mm`;
         }
 
         document.querySelectorAll('.grout-swatch').forEach(s => {
@@ -1845,35 +2022,14 @@ document.addEventListener('DOMContentLoaded', () => {
             if (b.dataset.pattern === currentPattern) b.classList.add('active');
             else b.classList.remove('active');
         });
-        document.querySelectorAll('.finish-btn').forEach(b => {
-            if (b.dataset.finish === currentFinish) b.classList.add('active');
-            else b.classList.remove('active');
-        });
+        updateFinishButtonsUI(currentFinish);
         document.querySelectorAll('.slab-btn').forEach(b => {
             if (parseInt(b.dataset.slab, 10) === (currentSlab || 0)) b.classList.add('active');
             else b.classList.remove('active');
         });
         
-        // Swatch Footer
-        const currentActive = isFloor ? activeFloorTile : activeWallTile;
-        if (currentActive) {
-            document.getElementById('selected-material-img').src = currentActive.img;
-            document.getElementById('selected-material-brand').textContent = currentActive.brand;
-            document.getElementById('selected-material-name').textContent = currentActive.name;
-            document.getElementById('selected-material-price').textContent = `₹${currentActive.price} / sq.ft`;
-        } else {
-            document.getElementById('selected-material-img').src = activeRoom ? (activeRoom.cardImg || activeRoom.img) : 'assets/placeholder.png';
-            document.getElementById('selected-material-brand').textContent = activeRoom ? activeRoom.name : 'Original Space';
-            document.getElementById('selected-material-name').textContent = 'Original Room Photo (No Material Applied)';
-            document.getElementById('selected-material-price').textContent = 'Original View';
-        }
-        
-        const activeId = isFloor ? (activeFloorTile ? activeFloorTile.id : null) : (activeWallTile ? activeWallTile.id : null);
-        document.querySelectorAll('.product-card').forEach(c => {
-            if (c.dataset.id === activeId) c.classList.add('active');
-            else c.classList.remove('active');
-        });
-        
+        showSelectedTile();
+
         if (activeFloorTile || activeWallTile) {
             const rW = (imageCache.roomImage && imageCache.roomImage.naturalWidth) || canvas.width || 1024;
             const rH = (imageCache.roomImage && imageCache.roomImage.naturalHeight) || canvas.height || 768;
@@ -1887,7 +2043,19 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     }
 
-    // Scale Size slider (controls tiles_x/tiles_y count)
+    // The tile size being drawn: its real size, or what the size slider makes of it
+    const REAL_SIZE = 0.18;
+    function shownTileSize(surface) {
+        const isWall = surface === 'wall';
+        if (isWall ? visualizerState.wallSlab : visualizerState.slab) return 'Continuous slab';
+        const { w, h } = parseTileMM(quoteTile(surface).specs);
+        const times = (isWall ? visualizerState.wallScale : visualizerState.scale) / REAL_SIZE;
+        if (Math.abs(times - 1) < 0.03) return `${w} × ${h} mm (real size)`;
+        const mult = Math.min(3, Math.max(0.4, times));
+        return `${Math.round(w * mult / 10) * 10} × ${Math.round(h * mult / 10) * 10} mm`;
+    }
+
+    // Tile size slider
     const scaleSlider = document.getElementById('adjust-scale');
     const scaleVal = document.getElementById('value-scale');
     if (scaleSlider && scaleVal) {
@@ -1895,21 +2063,10 @@ document.addEventListener('DOMContentLoaded', () => {
             const val = parseFloat(e.target.value);
             if (visualizerState.target === 'floor') {
                 visualizerState.scale = val;
-                // Map scale (0.06-0.4) to tilesX/Y
-                visualizerState.tilesX = Math.max(2, Math.round(12 - val * 25));
-                visualizerState.tilesY = Math.max(2, Math.round(10 - val * 20));
             } else {
                 visualizerState.wallScale = val;
-                visualizerState.wallTilesX = Math.max(2, Math.round(12 - val * 25));
-                visualizerState.wallTilesY = Math.max(2, Math.round(10 - val * 20));
             }
-            let label = 'Default';
-            if (val < 0.1) label = 'XS';
-            else if (val < 0.15) label = 'Small';
-            else if (val < 0.22) label = 'Default';
-            else if (val < 0.32) label = 'Large';
-            else label = 'XL';
-            scaleVal.textContent = label;
+            scaleVal.textContent = shownTileSize(visualizerState.target);
             debouncedVisualize();
         });
     }
@@ -1975,7 +2132,7 @@ document.addEventListener('DOMContentLoaded', () => {
             } else {
                 visualizerState.wallGroutWidth = val;
             }
-            groutWidthVal.textContent = val === 0 ? 'None' : `${val}`;
+            groutWidthVal.textContent = val === 0 ? 'None' : `${val} mm`;
             debouncedVisualize();
         });
     }
@@ -2004,6 +2161,8 @@ document.addEventListener('DOMContentLoaded', () => {
             } else {
                 visualizerState.wallPattern = btn.dataset.pattern;
             }
+            wastageChoice = null; // some layouts need more cutting
+            updateBOQCalculator();
             debouncedVisualize(150);
         });
     });
@@ -2011,15 +2170,8 @@ document.addEventListener('DOMContentLoaded', () => {
     // Surface finish buttons Matte / Satin / Polished (PBR)
     document.querySelectorAll('.finish-btn').forEach(btn => {
         btn.addEventListener('click', () => {
-            document.querySelectorAll('.finish-btn').forEach(b => b.classList.remove('active'));
-            btn.classList.add('active');
             const fin = btn.dataset.finish;
-            const indicator = document.getElementById('pbr-finish-indicator');
-            if (indicator) {
-                if (fin === 'matte') indicator.textContent = 'Roughness: 0.88 (Anti-glare micro-diffuse)';
-                else if (fin === 'satin') indicator.textContent = 'Roughness: 0.48 (Natural soft sheen)';
-                else if (fin === 'glossy') indicator.textContent = 'Roughness: 0.15 (Specular & Fresnel)';
-            }
+            updateFinishButtonsUI(fin);
             if (visualizerState.target === 'floor') {
                 visualizerState.finish = fin;
             } else {
@@ -2040,154 +2192,36 @@ document.addEventListener('DOMContentLoaded', () => {
             } else {
                 visualizerState.wallSlab = v;
             }
+            if (scaleVal) scaleVal.textContent = shownTileSize(visualizerState.target);
+            wastageChoice = null;
+            updateBOQCalculator();
             debouncedVisualize(150);
         });
     });
 
-    // "↺ Default" — restore default settings for all layouts (Floor & Wall) without removing applied materials
-    const LAYOUT_DEFAULTS = {
-        scale: 0.18, rotation: 0, brightness: 1.0, shadowStrength: 0.55,
-        pattern: 'grid', groutWidth: 0, groutColor: '#ffffff', finish: 'matte', slab: 0,
-    };
+    // "↺ Default": every layout setting back to normal, keeping the chosen tiles
     function resetAllLayouts() {
-        const d = LAYOUT_DEFAULTS;
-
-        // 1. Reset Floor layout settings
-        visualizerState.scale = d.scale;
-        visualizerState.rotation = d.rotation;
-        visualizerState.brightness = d.brightness;
-        visualizerState.shadowStrength = d.shadowStrength;
-        visualizerState.pattern = d.pattern;
-        visualizerState.groutWidth = d.groutWidth;
-        visualizerState.groutColor = d.groutColor;
-        visualizerState.finish = d.finish;
-        visualizerState.slab = d.slab;
-        visualizerState.tilesX = 6;
-        visualizerState.tilesY = 5;
-
-        // 2. Reset Wall layout settings
-        visualizerState.wallScale = d.scale;
-        visualizerState.wallRotation = d.rotation;
-        visualizerState.wallBrightness = d.brightness;
-        visualizerState.wallShadowStrength = d.shadowStrength;
-        visualizerState.wallPattern = d.pattern;
-        visualizerState.wallGroutWidth = d.groutWidth;
-        visualizerState.wallGroutColor = d.groutColor;
-        visualizerState.wallFinish = d.finish;
-        visualizerState.wallSlab = d.slab;
-        visualizerState.wallTilesX = 5;
-        visualizerState.wallTilesY = 7;
-
-        // 3. Reset UI slider controls to default
-        if (scaleSlider) scaleSlider.value = d.scale;
-        if (scaleVal) scaleVal.textContent = 'Default';
-        if (rotSlider) rotSlider.value = d.rotation;
-        if (rotVal) rotVal.textContent = '0°';
-        if (brightSlider) brightSlider.value = 100;
-        if (brightVal) brightVal.textContent = '100%';
-        if (shadowSlider) shadowSlider.value = 55;
-        if (shadowVal) shadowVal.textContent = '55%';
-        if (groutWidthSlider) groutWidthSlider.value = 0;
-        if (groutWidthVal) groutWidthVal.textContent = 'None';
-
-        // 4. Synchronize UI indicators and panels
+        Object.assign(visualizerState, layoutDefaults());
+        wastageChoice = null;
         syncSlidersUI();
-        if (typeof updateCoveragePanel === 'function') updateCoveragePanel();
-        if (typeof updateCostCalculator === 'function') updateCostCalculator();
-        if (typeof updateCostEstimator === 'function') updateCostEstimator();
-
-        // 5. Re-render visualizer with current tiles strictly preserved
+        updateBOQCalculator();
         debouncedVisualize(120);
     }
-    const resetCurrentLayout = resetAllLayouts;
-    // Unified Reset Function: Restores raw original room photo and removes all custom floor/wall tiles
-    function resetToOriginalRoom() {
-        // 1. Cancel in-flight renders and debounce timers
-        currentVisualizeSeq++;
-        clearTimeout(visualizeDebounceTimer);
-        showCanvasShimmer(false);
 
-        // 2. Clear all active materials (both Floor & Wall)
+    // "Reset": back to the original photo, with no tiles
+    function resetToOriginalRoom() {
+        cancelVisualization();
+        hideNotice();
         activeFloorTile = null;
         activeWallTile = null;
-        activeTile = null;
-        visualizerState.activeFloorTileId = null;
-        visualizerState.activeWallTileId = null;
         visualizerState.serverRenderedImage = null;
-        imageCache.tileImage = new Image();
-        imageCache.wallTileImage = new Image();
+        Object.assign(visualizerState, layoutDefaults());
+        boxChoice = null;
+        wastageChoice = null;
 
-        // 3. Reset floor & wall layout sliders to defaults
-        visualizerState.scale = 0.18;
-        visualizerState.rotation = 0;
-        visualizerState.brightness = 1.0;
-        visualizerState.groutWidth = 0;
-        visualizerState.groutColor = '#cccccc';
-        visualizerState.pattern = 'grid';
-        visualizerState.finish = 'matte';
-        visualizerState.slab = 0;
-        visualizerState.shadowStrength = 0.55;
-        visualizerState.tilesX = 6;
-        visualizerState.tilesY = 5;
-
-        visualizerState.wallScale = 0.18;
-        visualizerState.wallRotation = 0;
-        visualizerState.wallBrightness = 1.0;
-        visualizerState.wallGroutWidth = 0;
-        visualizerState.wallGroutColor = '#cccccc';
-        visualizerState.wallPattern = 'grid';
-        visualizerState.wallFinish = 'matte';
-        visualizerState.wallSlab = 0;
-        visualizerState.wallShadowStrength = 0.55;
-        visualizerState.wallTilesX = 5;
-        visualizerState.wallTilesY = 7;
-
-        if (brightSlider) brightSlider.value = 100;
-        if (shadowSlider) shadowSlider.value = 55;
-
-        // 4. Repaint canvas directly with pristine original room photo
-        const W = canvas.width;
-        const H = canvas.height;
-        if (offCtx && offscreenCanvas) {
-            offCtx.clearRect(0, 0, offscreenCanvas.width, offscreenCanvas.height);
-        }
-        if (ctx && W && H && imageCache.roomImage && imageCache.roomImage.complete) {
-            ctx.clearRect(0, 0, W, H);
-            ctx.drawImage(imageCache.roomImage, 0, 0, W, H);
-        }
-        if (compareCtxAfter && compareCtxBefore && W && H && imageCache.roomImage && imageCache.roomImage.complete) {
-            compareCtxAfter.clearRect(0, 0, W, H);
-            compareCtxAfter.drawImage(imageCache.roomImage, 0, 0, W, H);
-            compareCtxBefore.clearRect(0, 0, W, H);
-            compareCtxBefore.drawImage(imageCache.roomImage, 0, 0, W, H);
-        }
-
-        // 5. Hide selection outline completely
-        const outlineSvg = document.getElementById('outline-svg');
-        if (outlineSvg) {
-            outlineSvg.innerHTML = '';
-            outlineSvg.style.display = 'none';
-        }
-
-        // 6. Unselect all product card borders in catalog
-        document.querySelectorAll('.product-card').forEach(c => c.classList.remove('active'));
-
-        // 7. Update bottom swatch preview bar
-        const selImg = document.getElementById('selected-material-img');
-        const selBrand = document.getElementById('selected-material-brand');
-        const selName = document.getElementById('selected-material-name');
-        const selPrice = document.getElementById('selected-material-price');
-        if (selImg) selImg.src = activeRoom ? (activeRoom.cardImg || activeRoom.img) : 'assets/placeholder.png';
-        if (selBrand) selBrand.textContent = activeRoom ? activeRoom.name : 'Original Space';
-        if (selName) selName.textContent = 'Original Room Photo (All Custom Tiles Removed)';
-        if (selPrice) selPrice.textContent = 'Clean Original View';
-
-        // 8. Update UI controls & estimates
         syncSlidersUI();
-        if (typeof updateCoveragePanel === 'function') updateCoveragePanel();
-        if (typeof updateCostCalculator === 'function') updateCostCalculator();
-        if (typeof updateCostEstimator === 'function') updateCostEstimator();
-
+        updateBOQCalculator();
+        updateCostEstimator();
         renderVisualizer();
     }
 
@@ -2262,26 +2296,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 const fMat = materialsData.find(m => m.id === floorId) || materialsData[0];
                 const wMat = materialsData.find(m => m.id === wallId) || materialsData[1];
 
-                activeFloorTile = fMat;
-                activeWallTile = wMat;
-                visualizerState.activeFloorTileId = fMat ? fMat.id : null;
-                visualizerState.activeWallTileId = wMat ? wMat.id : null;
-                visualizerState.finish = fFinish;
-                visualizerState.wallFinish = wFinish;
-
-                updateFinishButtonsUI(fFinish);
-
-                // Switch to Materials tab to show active selection
-                document.querySelectorAll('.panel-nav-tab').forEach(t => {
-                    if (t.dataset.tab === 'tab-materials') t.classList.add('active');
-                    else t.classList.remove('active');
-                });
-                document.querySelectorAll('.panel-tab-content').forEach(c => {
-                    if (c.id === 'tab-materials') c.classList.add('active-tab');
-                    else c.classList.remove('active-tab');
-                });
-
-                requestServerVisualization();
+                applyTilePair(fMat, wMat, fFinish, wFinish);
             });
         });
     }
@@ -2379,31 +2394,13 @@ document.addEventListener('DOMContentLoaded', () => {
                 const fMat = materialsData.find(m => m.id === pack.floorTileId) || materialsData[0];
                 const wMat = materialsData.find(m => m.id === pack.wallTileId) || materialsData[1];
 
-                activeFloorTile = fMat;
-                activeWallTile = wMat;
-                visualizerState.activeFloorTileId = fMat ? fMat.id : null;
-                visualizerState.activeWallTileId = wMat ? wMat.id : null;
-                visualizerState.finish = pack.floorFinish;
-                visualizerState.wallFinish = pack.wallFinish;
-
-                updateFinishButtonsUI(pack.floorFinish);
-
-                // Switch to Materials tab to show active selection
-                document.querySelectorAll('.panel-nav-tab').forEach(t => {
-                    if (t.dataset.tab === 'tab-materials') t.classList.add('active');
-                    else t.classList.remove('active');
-                });
-                document.querySelectorAll('.panel-tab-content').forEach(c => {
-                    if (c.id === 'tab-materials') c.classList.add('active-tab');
-                    else c.classList.remove('active-tab');
-                });
-
-                requestServerVisualization();
+                applyTilePair(fMat, wMat, pack.floorFinish, pack.wallFinish);
             });
         });
     }
 
     function updateFinishButtonsUI(finishName) {
+        if (finishName === 'polished') finishName = 'glossy'; // the "Polished" button's value
         document.querySelectorAll('.finish-btn').forEach(b => {
             b.classList.toggle('active', b.dataset.finish === finishName);
         });
@@ -2418,86 +2415,303 @@ document.addEventListener('DOMContentLoaded', () => {
     // ============================================================
     // PILLAR 3: Contractor-Grade Bill of Quantities (BOQ) Calculator
     // ============================================================
-    let activeBoqFormat = '600x600';
-    let activeBoqWastagePct = 10;
+    const SQFT_PER_M2 = 10.7639;
+    const FT_PER_M = 3.28084;
+    const DOORWAY_FT = 3;             // skirting skips one doorway
+    const TILES_PER_BOX = { '200x1200': 5, '300x600': 8, '600x600': 4, '600x1200': 2 };
+    const CUT_HEAVY_LAYOUTS = ['diagonal', 'diagonal_brick', 'herringbone', 'chevron', 'basketweave', 'windmill'];
 
-    function updateBOQCalculator(metrics) {
-        metrics = metrics || visualizerState.roomMetrics || {};
-        const netFloorSqft = metrics.floor_area_sqft || (metrics.floor_area_m2 ? Math.round(metrics.floor_area_m2 * 10.7639) : 180);
-        const grossFloorSqft = metrics.gross_floor_sqft || Math.round(netFloorSqft * 1.12);
-        const netWallSqft = metrics.wall_area_sqft || (metrics.wall_area_m2 ? Math.round(metrics.wall_area_m2 * 10.7639) : 240);
-        const grossWallSqft = metrics.gross_wall_sqft || Math.round(netWallSqft * 1.15);
-        const skirtingFt = metrics.skirting_linear_ft || (metrics.perimeter_ft ? Math.round(metrics.perimeter_ft - 3.3) : 48);
-        const openingsSqft = Math.max(0, Math.round((grossFloorSqft - netFloorSqft) + (grossWallSqft - netWallSqft)));
+    // Buttons the customer pressed; null means follow the selected tile and layout,
+    // and picking another tile (box) or layout or room (wastage) goes back to that
+    let boxChoice = null;
+    let wastageChoice = null;
 
-        // Update Summary Cards
-        const elNf = document.getElementById('boq-net-floor-sqft');
-        if (elNf) elNf.textContent = `${netFloorSqft} sq.ft (${(netFloorSqft / 10.7639).toFixed(1)} m²)`;
-        const elGf = document.getElementById('boq-gross-floor-sqft');
-        if (elGf) elGf.textContent = `Gross: ${grossFloorSqft} sq.ft`;
+    // ---- Room size: estimated from the photo, or typed in by the customer ----
 
-        const elNw = document.getElementById('boq-net-wall-sqft');
-        if (elNw) elNw.textContent = `${netWallSqft} sq.ft (${(netWallSqft / 10.7639).toFixed(1)} m²)`;
-        const elGw = document.getElementById('boq-gross-wall-sqft');
-        if (elGw) elGw.textContent = `Gross: ${grossWallSqft} sq.ft`;
+    // A ceiling height or wall-to-wall width that the photo shows also tells us the scale of
+    // everything else in it, so correcting one improves the rest.
+    function roomScaleCorrection() {
+        const m = visualizerState.roomMetrics;
+        const own = visualizerState.customerSize;
+        if (!m) return 1;
+        let k = 1;
+        if (own.height && m.height_seen) k = own.height / m.height_ft;
+        else if (own.width && m.width_seen) k = own.width / m.width_ft;
+        return Math.min(2.5, Math.max(0.4, k));
+    }
 
-        const elSk = document.getElementById('boq-skirting-run');
-        if (elSk) elSk.textContent = `${skirtingFt} lin.ft (${(skirtingFt / 3.28084).toFixed(1)} m)`;
-        const elStrips = document.getElementById('boq-skirting-strips');
-        const stripCount = Math.ceil((skirtingFt / 3.28084) / 2.4);
-        if (elStrips) elStrips.textContent = `${stripCount} pcs (2.4m length)`;
+    function correctedRoomGeometry() {
+        const g = visualizerState.roomGeometry;
+        if (!g) return null;
+        const k = roomScaleCorrection();
+        return { ...g, h: g.h * k, left: g.left * k, right: g.right * k, far: g.far * k, height: g.height * k };
+    }
 
-        const elOp = document.getElementById('boq-openings-sqft');
-        if (elOp) elOp.textContent = `${openingsSqft} sq.ft`;
+    // Width, length and ceiling height in feet; 0 where not known yet
+    function getRoomSize() {
+        const m = visualizerState.roomMetrics;
+        const own = visualizerState.customerSize;
+        const k = roomScaleCorrection();
+        const pick = (key) => own[key] || (m ? Number((m[`${key}_ft`] * k).toFixed(1)) : 0);
+        return { width: pick('width'), length: pick('length'), height: pick('height') };
+    }
 
-        // Format Coverage Specs
-        const FORMAT_INFO = {
-            '600x600': { sqftPerBox: 15.5, tilesPerBox: 4 },
-            '600x1200': { sqftPerBox: 15.5, tilesPerBox: 2 },
-            '200x1200': { sqftPerBox: 12.9, tilesPerBox: 5 },
-            '300x600': { sqftPerBox: 15.5, tilesPerBox: 8 }
+    // Where the sizes on a quote come from, so nobody orders tiles on a guess
+    function roomSizeSource() {
+        const own = visualizerState.customerSize;
+        const count = [own.width, own.length, own.height].filter(Boolean).length;
+        if (count === 3) return "customer's measurements";
+        return count ? 'partly measured by customer' : 'estimated from photo';
+    }
+
+    function roomSizeSummary() {
+        const { measured, size } = getRoomMeasurements();
+        return measured ? `${size.width} x ${size.length} x ${size.height} ft (${roomSizeSource()})` : 'not measured';
+    }
+
+    // The one place room sizes are read from. Until the current room has been measured
+    // everything is 0, never a placeholder or the previous room's size.
+    function getRoomMeasurements() {
+        const m = visualizerState.roomMetrics;
+        const own = visualizerState.customerSize;
+        const size = getRoomSize();
+        const failed = visualizerState.roomStatus === 'failed';
+        const round = (v) => Number(v.toFixed(1));
+        const result = {
+            size,
+            measured: size.width > 0 && size.length > 0 && size.height > 0,
+            fromCustomer: !!(own.width || own.length || own.height),
+            statusText: failed ? 'Enter your room size' : 'Measuring room...',
+            floorSqft: 0, visibleFloorSqft: 0, netWallSqft: 0, grossWallSqft: 0, openingsSqft: 0, skirtingFt: 0,
         };
+        if (!result.measured) return result;
 
-        const fmt = FORMAT_INFO[activeBoqFormat] || FORMAT_INFO['600x600'];
-        const totalNetSqft = netFloorSqft + (activeWallTile ? netWallSqft : 0);
-        const wastageMult = 1.0 + (activeBoqWastagePct / 100.0);
-        const totalGrossSqft = totalNetSqft * wastageMult;
+        // Walls seen in the photo; all four (less a door) when the customer gave the size instead
+        const k = roomScaleCorrection();
+        const walls = m ? m.walls : [
+            { runs_along: 'width', openings_sqft: 21 }, { runs_along: 'width', openings_sqft: 0 },
+            { runs_along: 'length', openings_sqft: 0 }, { runs_along: 'length', openings_sqft: 0 },
+        ];
+        walls.forEach(wall => {
+            const gross = size[wall.runs_along] * size.height;
+            result.grossWallSqft += gross;
+            result.openingsSqft += Math.min(gross * 0.6, wall.openings_sqft * k * k);
+        });
+        result.floorSqft = round(size.width * size.length);
+        result.visibleFloorSqft = m ? round(Math.min(result.floorSqft, m.visible_floor_sqft * k * k)) : 0;
+        result.netWallSqft = round(result.grossWallSqft - result.openingsSqft);
+        result.grossWallSqft = round(result.grossWallSqft);
+        result.openingsSqft = round(result.openingsSqft);
+        result.skirtingFt = round(Math.max(0, 2 * (size.width + size.length) - DOORWAY_FT));
+        return result;
+    }
 
-        const boxesNeeded = Math.ceil(totalGrossSqft / fmt.sqftPerBox);
-        const unitsNeeded = boxesNeeded * fmt.tilesPerBox;
-        const totalM2 = totalNetSqft / 10.7639;
-        const adhesiveBags = Math.ceil(totalM2 / 3.5);
-        const groutKg = (totalM2 * 0.14).toFixed(1);
+    // ---- The quote: one calculation, shown in the BOQ tab, cost review, PDF and lead ----
 
-        const currentTilePrice = (activeFloorTile ? activeFloorTile.price : (materialsData[0]?.price || 75));
-        const tileCost = Math.round(boxesNeeded * fmt.sqftPerBox * currentTilePrice);
-        const adhesiveCost = adhesiveBags * 450;
-        const groutCost = Math.round(parseFloat(groutKg) * 120);
-        const skirtingCost = stripCount * 650;
-        const totalSupplyCost = tileCost + adhesiveCost + groutCost + skirtingCost;
+    function quoteTile(surface) {
+        return tileOn(surface) || materialsData[surface === 'wall' ? 1 : 0];
+    }
 
-        const elResBoxes = document.getElementById('boq-res-boxes');
-        if (elResBoxes) elResBoxes.textContent = `${boxesNeeded} Boxes (${(boxesNeeded * fmt.sqftPerBox).toFixed(1)} sq.ft)`;
+    // How one size of tile is packed: tiles per box and the area a box covers
+    function tileBox(w, h) {
+        const key = `${Math.min(w, h)}x${Math.max(w, h)}`;
+        const tileM2 = (w * h) / 1e6;
+        const tilesPerBox = TILES_PER_BOX[key] || Math.max(1, Math.round(1.44 / tileM2));
+        const sqftPerBox = Number((tileM2 * tilesPerBox * SQFT_PER_M2).toFixed(1));
+        return { key, tilesPerBox, sqftPerBox };
+    }
 
-        const elResUnits = document.getElementById('boq-res-units');
-        if (elResUnits) elResUnits.textContent = `${unitsNeeded} Tiles`;
+    function quoteBox(surface) {
+        if (boxChoice) return tileBox(...boxChoice.split('x').map(Number));
+        const mm = parseTileMM(quoteTile(surface).specs);
+        return tileBox(mm.w, mm.h);
+    }
 
-        const elResAdhesive = document.getElementById('boq-res-adhesive');
-        if (elResAdhesive) elResAdhesive.textContent = `${adhesiveBags} Bags (20kg Polymer)`;
+    function quotedSurfaces(surface) {
+        return surface === 'both' ? ['floor', 'wall'] : [surface === 'wall' ? 'wall' : 'floor'];
+    }
 
-        const elResGrout = document.getElementById('boq-res-grout');
-        if (elResGrout) elResGrout.textContent = `${groutKg} kg (Epoxy Resin)`;
+    function quoteWastagePct(name) {
+        if (wastageChoice) return wastageChoice;
+        const isWall = name === 'wall';
+        const slab = isWall ? visualizerState.wallSlab : visualizerState.slab;
+        const layout = isWall ? visualizerState.wallPattern : visualizerState.pattern;
+        return !slab && CUT_HEAVY_LAYOUTS.includes(layout) ? 15 : 10;
+    }
 
-        const elResSkirting = document.getElementById('boq-res-skirting');
-        if (elResSkirting) elResSkirting.textContent = `${stripCount} Strips (2.4m each)`;
+    // surface: 'floor', 'wall' or 'both'
+    function calculateEstimate(surface) {
+        const room = getRoomMeasurements();
+        const estimate = { room, surface, wastageText: '', floor: null, wall: null, netSqft: 0, grossSqft: 0, boxes: 0, tiles: 0, tileCost: 0 };
 
-        const elResCost = document.getElementById('boq-res-cost');
-        if (elResCost) elResCost.textContent = `₹${totalSupplyCost.toLocaleString('en-IN')}`;
+        quotedSurfaces(surface).forEach(name => {
+            const tile = quoteTile(name);
+            const box = quoteBox(name);
+            const wastagePct = quoteWastagePct(name);
+            const net = name === 'wall' ? room.netWallSqft : room.floorSqft;
+            const gross = Math.round(net * (1 + wastagePct / 100));
+            const boxes = Math.ceil(gross / box.sqftPerBox);
+            const part = { tile, box, wastagePct, net, gross, boxes, tiles: boxes * box.tilesPerBox, cost: Math.round(boxes * box.sqftPerBox * tile.price) };
+            estimate[name] = part;
+            estimate.netSqft += part.net;
+            estimate.grossSqft += part.gross;
+            estimate.boxes += part.boxes;
+            estimate.tiles += part.tiles;
+            estimate.tileCost += part.cost;
+        });
 
-        if (typeof updateCostCalculator === 'function') {
-            updateCostCalculator();
+        const { floor, wall } = estimate;
+        estimate.wastageText = floor && wall && floor.wastagePct !== wall.wastagePct
+            ? `Floor +${floor.wastagePct}% · Wall +${wall.wastagePct}%`
+            : `+${(floor || wall).wastagePct}%`;
+
+        const netM2 = estimate.netSqft / SQFT_PER_M2;
+        estimate.netSqft = Number(estimate.netSqft.toFixed(1));
+        estimate.adhesiveBags = netM2 > 0 ? Math.ceil(netM2 / 3.5) + 1 : 0;
+        estimate.adhesiveCost = estimate.adhesiveBags * 450;
+        estimate.groutKg = Number((netM2 * 0.14).toFixed(1));
+        estimate.groutCost = Math.round(estimate.groutKg * 120);
+        estimate.skirtingFt = estimate.floor ? room.skirtingFt : 0;
+        estimate.skirtingPcs = Math.ceil((estimate.skirtingFt / FT_PER_M) / 2.4);
+        estimate.skirtingCost = estimate.skirtingPcs * 650;
+        estimate.subtotal = estimate.tileCost + estimate.adhesiveCost + estimate.groutCost + estimate.skirtingCost;
+        estimate.gst = Math.round(estimate.subtotal * 0.18);
+        estimate.shipping = netM2 > 0 ? 1500 : 0;
+        estimate.total = estimate.subtotal + estimate.gst + estimate.shipping;
+        return estimate;
+    }
+
+    const rupees = (amount) => `₹${amount.toLocaleString('en-IN')}`;
+    function setText(id, text) {
+        const el = document.getElementById(id);
+        if (el) el.textContent = text;
+    }
+
+    // Shows which box size and wastage the quote uses
+    function updateQuoteOptionsUI(estimate) {
+        const parts = quotedSurfaces(estimate.surface).map(name => estimate[name]);
+        const boxes = parts.map(part => part.box);
+        document.querySelectorAll('.boq-format-btn[data-format]').forEach(b => {
+            b.classList.toggle('active', boxes.some(box => box.key === b.dataset.format));
+        });
+        document.querySelectorAll('.boq-format-btn[data-waste]').forEach(b => {
+            b.classList.toggle('active', parts.some(part => part.wastagePct === parseInt(b.dataset.waste, 10)));
+        });
+        setText('calc-format-label', [...new Set(boxes.map(box => `${box.key} mm (${box.sqftPerBox} sqft/box)`))].join(' + '));
+        setText('boq-wastage-label', estimate.wastageText);
+        setText('calc-wastage-label', estimate.wastageText);
+    }
+
+    function updateBOQCalculator() {
+        const estimate = calculateEstimate(tiledSurfaces());
+        const { room } = estimate;
+        const area = (sqft) => room.measured ? `${sqft} sq.ft (${(sqft / SQFT_PER_M2).toFixed(1)} m²)` : room.statusText;
+
+        // Summary cards describe the whole room, whichever surface is being tiled
+        setText('boq-net-floor-sqft', area(room.floorSqft));
+        setText('boq-gross-floor-sqft', room.visibleFloorSqft ? `${room.visibleFloorSqft} sq.ft of it shows in the photo` : '--');
+        setText('boq-net-wall-sqft', area(room.netWallSqft));
+        setText('boq-gross-wall-sqft', `Before openings: ${room.grossWallSqft} sq.ft`);
+        setText('boq-skirting-run', `${room.skirtingFt} lin.ft (${(room.skirtingFt / FT_PER_M).toFixed(1)} m)`);
+        setText('boq-skirting-strips', `${Math.ceil((room.skirtingFt / FT_PER_M) / 2.4)} pcs (2.4m length)`);
+        setText('boq-openings-sqft', `${room.openingsSqft} sq.ft`);
+
+        const covered = quotedSurfaces(estimate.surface).reduce((sum, name) => sum + estimate[name].boxes * estimate[name].box.sqftPerBox, 0);
+        setText('boq-res-boxes', `${estimate.boxes} Boxes (${covered.toFixed(1)} sq.ft)`);
+        setText('boq-res-units', `${estimate.tiles} Tiles`);
+        setText('boq-res-adhesive', `${estimate.adhesiveBags} Bags (20kg Polymer)`);
+        setText('boq-res-grout', `${estimate.groutKg.toFixed(1)} kg (Epoxy Resin)`);
+        setText('boq-res-skirting', estimate.skirtingPcs > 0 ? `${estimate.skirtingPcs} Strips (2.4m each)` : (room.measured ? '0 Strips (Wall Only)' : '--'));
+        setText('boq-res-cost', rupees(estimate.subtotal));
+
+        updateRoomSizeCards(room);
+        updateCostCalculator();
+    }
+
+    // ---- "Room size" card, shown in the BOQ tab and the cost review ----
+
+    const ROOM_SIZE_FIELDS = [
+        { key: 'width', label: 'Width (ft)', min: 3, max: 100 },
+        { key: 'length', label: 'Length (ft)', min: 3, max: 100 },
+        { key: 'height', label: 'Ceiling (ft)', min: 6, max: 40 },
+    ];
+
+    function initRoomSizeCards() {
+        document.querySelectorAll('.room-size-card').forEach(card => {
+            card.innerHTML = `
+                <div class="room-size-head"><h4>Room size</h4><span class="room-size-badge"></span></div>
+                <div class="room-size-fields">${ROOM_SIZE_FIELDS.map(f => `
+                    <label>${f.label}<input type="number" class="room-size-input" inputmode="decimal" step="0.1"
+                        min="${f.min}" max="${f.max}" data-size="${f.key}"></label>`).join('')}
+                </div>
+                <p class="room-size-note"></p>
+                <button type="button" class="room-size-reset">Back to photo estimate</button>`;
+
+            card.querySelectorAll('.room-size-input').forEach(input => {
+                const field = ROOM_SIZE_FIELDS.find(f => f.key === input.dataset.size);
+                input.addEventListener('input', () => {
+                    const value = parseFloat(input.value);
+                    const ok = value >= field.min && value <= field.max;
+                    input.classList.toggle('invalid', input.value.trim() !== '' && !ok);
+                    setCustomerSize({ [field.key]: ok ? value : null });
+                });
+                input.addEventListener('blur', () => {
+                    input.classList.remove('invalid');
+                    updateBOQCalculator();
+                });
+                input.addEventListener('keydown', (e) => { if (e.key === 'Enter') input.blur(); });
+            });
+            card.querySelector('.room-size-reset').addEventListener('click', () => {
+                setCustomerSize({ width: null, length: null, height: null });
+            });
+        });
+    }
+
+    function setCustomerSize(change) {
+        const before = roomScaleCorrection();
+        Object.assign(visualizerState.customerSize, change);
+        updateBOQCalculator();
+        // A new scale changes how big the tiles look in the photo too
+        if (Math.abs(roomScaleCorrection() - before) > 0.005 && (activeFloorTile || activeWallTile)) {
+            debouncedVisualize(700);
         }
     }
+
+    function updateRoomSizeCards(room) {
+        const m = visualizerState.roomMetrics;
+        const own = visualizerState.customerSize;
+        const measuring = !m && visualizerState.roomStatus === 'measuring';
+        let badge = 'From your photo';
+        let note = 'An estimate from one photo, as far back as the camera. Please measure before ordering, and correct anything that is off.';
+        if (measuring) {
+            badge = 'Measuring…';
+            note = 'Working out the room size from the photo.';
+        } else if (!m) {
+            badge = room.measured ? 'Your measurements' : 'Needed';
+            note = room.measured
+                ? 'The quote uses the sizes you entered, with all four walls counted.'
+                : "This photo couldn't be measured. Enter your room size to get a quote.";
+        } else if (room.fromCustomer) {
+            const all = own.width && own.length && own.height;
+            badge = all ? 'Your measurements' : 'Partly yours';
+            note = all ? 'The quote uses the sizes you entered.' : 'Sizes you entered are used as they are; the others are still estimates.';
+        } else if (m.confidence !== 'good') {
+            badge = 'Rough guess';
+            note = 'This photo is hard to measure, so this is only a rough guess. Please enter your own sizes.';
+        }
+
+        document.querySelectorAll('.room-size-card').forEach(card => {
+            card.querySelector('.room-size-badge').textContent = badge;
+            card.querySelector('.room-size-note').textContent = note;
+            card.querySelector('.room-size-reset').style.display = m && room.fromCustomer ? '' : 'none';
+            card.querySelectorAll('.room-size-input').forEach(input => {
+                input.disabled = measuring;
+                input.classList.toggle('own', !!own[input.dataset.size]);
+                if (input !== document.activeElement) input.value = room.size[input.dataset.size] || '';
+            });
+        });
+    }
+    initRoomSizeCards();
 
     // Attach Reset buttons
     const resetBtn = document.getElementById('toolbar-reset');
@@ -2509,126 +2723,58 @@ document.addEventListener('DOMContentLoaded', () => {
     const resetLayoutBtn = document.getElementById('reset-layout-btn');
     if (resetLayoutBtn) resetLayoutBtn.addEventListener('click', resetAllLayouts);
 
-    window.resetAllLayouts = resetAllLayouts;
-    window.resetCurrentLayout = resetAllLayouts;
-    window.resetToOriginalRoom = resetToOriginalRoom;
-
-    // Unified Surface Switcher (Synchronizes both Materials and Layout tabs)
+    // Switches both the Materials and Layout tabs between the floor and the walls
     function setActiveSurface(surface) {
-        visualizerState.activeSurface = surface;
         visualizerState.target = surface;
-
-        // Update Materials Tab buttons
-        const mFloorBtn = document.getElementById('surface-toggle-floor');
-        const mWallBtn = document.getElementById('surface-toggle-wall');
-        if (mFloorBtn && mWallBtn) {
-            if (surface === 'floor') {
-                mFloorBtn.classList.add('active');
-                mFloorBtn.style.background = '#6366f1';
-                mFloorBtn.style.color = '#ffffff';
-                mWallBtn.classList.remove('active');
-                mWallBtn.style.background = 'transparent';
-                mWallBtn.style.color = 'var(--text-muted)';
-                const titleEl = document.getElementById('catalog-header-title');
-                const descEl = document.getElementById('catalog-header-desc');
-                if (titleEl) titleEl.textContent = 'Select Flooring';
-                if (descEl) descEl.textContent = 'Choose premium floor tiles or planks';
-            } else {
-                mWallBtn.classList.add('active');
-                mWallBtn.style.background = '#6366f1';
-                mWallBtn.style.color = '#ffffff';
-                mFloorBtn.classList.remove('active');
-                mFloorBtn.style.background = 'transparent';
-                mFloorBtn.style.color = 'var(--text-muted)';
-                const titleEl = document.getElementById('catalog-header-title');
-                const descEl = document.getElementById('catalog-header-desc');
-                if (titleEl) titleEl.textContent = 'Select Wall Tiles & Marble';
-                if (descEl) descEl.textContent = 'Choose vertical wall tiles, marble & panels';
-            }
-        }
-
-        // Update Layout Tab buttons
-        const lFloorBtn = document.getElementById('layout-surface-toggle-floor');
-        const lWallBtn = document.getElementById('layout-surface-toggle-wall');
-        if (lFloorBtn && lWallBtn) {
-            if (surface === 'floor') {
-                lFloorBtn.classList.add('active');
-                lFloorBtn.style.background = '#6366f1';
-                lFloorBtn.style.color = '#ffffff';
-                lWallBtn.classList.remove('active');
-                lWallBtn.style.background = 'transparent';
-                lWallBtn.style.color = 'var(--text-muted)';
-            } else {
-                lWallBtn.classList.add('active');
-                lWallBtn.style.background = '#6366f1';
-                lWallBtn.style.color = '#ffffff';
-                lFloorBtn.classList.remove('active');
-                lFloorBtn.style.background = 'transparent';
-                lFloorBtn.style.color = 'var(--text-muted)';
-            }
-        }
-
+        document.querySelectorAll('.surface-toggle-btn').forEach(btn => {
+            const on = btn.dataset.surface === surface;
+            btn.classList.toggle('active', on);
+            btn.style.background = on ? '#6366f1' : 'transparent';
+            btn.style.color = on ? '#ffffff' : 'var(--text-muted)';
+        });
+        setText('catalog-header-title', surface === 'wall' ? 'Select Wall Tiles & Marble' : 'Select Flooring');
+        setText('catalog-header-desc', surface === 'wall' ? 'Choose vertical wall tiles, marble & panels' : 'Choose premium floor tiles or planks');
         syncSlidersUI();
-        populateMaterials(currentMaterialFilter || 'all');
     }
 
-    const toggleFloorBtn = document.getElementById('surface-toggle-floor');
-    const toggleWallBtn = document.getElementById('surface-toggle-wall');
-    if (toggleFloorBtn) toggleFloorBtn.addEventListener('click', () => setActiveSurface('floor'));
-    if (toggleWallBtn) toggleWallBtn.addEventListener('click', () => setActiveSurface('wall'));
+    document.querySelectorAll('.surface-toggle-btn').forEach(btn => {
+        btn.addEventListener('click', () => setActiveSurface(btn.dataset.surface));
+    });
 
-    const layoutFloorBtn = document.getElementById('layout-surface-toggle-floor');
-    const layoutWallBtn = document.getElementById('layout-surface-toggle-wall');
-    if (layoutFloorBtn) layoutFloorBtn.addEventListener('click', () => setActiveSurface('floor'));
-    if (layoutWallBtn) layoutWallBtn.addEventListener('click', () => setActiveSurface('wall'));
+    // --- Google Drive tiles: the saved ones load with the page, "Sync Drive" looks for new ones ---
+    const isDriveTile = (tile) => tile.id.startsWith('drive-');
 
-    // --- Google Drive Dynamic Sync Button & Auto-Sync on Page Load ---
-    async function performDriveSync(silent = false) {
-        try {
-            let res = await fetch('/api/catalog');
-            if (!res.ok) {
-                res = await fetch('/api/catalog/sync', { method: 'POST' });
-            }
-            if (res.ok) {
-                const data = await res.json();
-                if (data.status === 'success' && data.tiles && data.tiles.length > 0) {
-                    data.tiles.forEach(newTile => {
-                        const existingIdx = materialsData.findIndex(m => m.id === newTile.id);
-                        if (existingIdx >= 0) {
-                            materialsData[existingIdx] = newTile;
-                        } else {
-                            materialsData.push(newTile);
-                        }
-                    });
-                }
-            }
-        } catch (err) {
-            console.warn('Auto Drive sync info:', err);
-        } finally {
-            const driveChip = document.querySelector('[data-filter="drive"]');
-            if (driveChip) {
-                const driveCount = materialsData.filter(m => m.id.startsWith('drive-') || (m.brand && m.brand.includes('Mentor'))).length;
-                driveChip.innerHTML = `☁️ Drive Studio (${driveCount})`;
-            }
-            populateMaterials(currentMaterialFilter || 'all');
-            if (!silent) alert(`✅ Successfully synced 26 tiles from Google Drive!`);
-        }
+    function showDriveTiles(tiles) {
+        tiles.forEach(tile => {
+            const known = materialsData.findIndex(m => m.id === tile.id);
+            if (known >= 0) materialsData[known] = tile;
+            else materialsData.push(tile);
+        });
+        document.querySelector('[data-filter="drive"]').textContent = `☁️ Drive Studio (${materialsData.filter(isDriveTile).length})`;
+        populateMaterials(currentMaterialFilter);
     }
+
+    callServer('/api/catalog')
+        .then(data => showDriveTiles(data.tiles))
+        .catch(err => console.warn('Drive tiles could not be loaded:', err));
 
     const btnSyncDrive = document.getElementById('btn-sync-drive');
-    if (btnSyncDrive) {
-        btnSyncDrive.addEventListener('click', async () => {
-            const originalHTML = btnSyncDrive.innerHTML;
-            btnSyncDrive.innerHTML = `<span>Syncing...</span>`;
-            btnSyncDrive.disabled = true;
-            await performDriveSync(false);
-            btnSyncDrive.innerHTML = originalHTML;
+    btnSyncDrive.addEventListener('click', async () => {
+        const label = btnSyncDrive.querySelector('span');
+        label.textContent = 'Syncing...';
+        btnSyncDrive.disabled = true;
+        try {
+            const data = await callServer('/api/catalog/sync', { method: 'POST' });
+            showDriveTiles(data.tiles);
+            alert(data.message);
+        } catch (err) {
+            console.error('Drive sync failed:', err);
+            alert(explain(err, 'Could not sync with Google Drive. Please check your connection and try again.'));
+        } finally {
+            label.textContent = 'Sync Drive';
             btnSyncDrive.disabled = false;
-        });
-    }
-
-    // Auto-load Drive textures on website startup
-    performDriveSync(true);
+        }
+    });
 
     // Toggle Workspace views
     const designModeBtn = document.getElementById('mode-design-btn');
@@ -2640,57 +2786,42 @@ document.addEventListener('DOMContentLoaded', () => {
         compareModeBtn.addEventListener('click', () => toggleCompareMode(true));
     }
 
-    // --- 10-Stage Pipeline Debug Inspector ---
-    const debugPipelineBtn = document.getElementById('toolbar-debug-pipeline');
+    // --- Developer tools: the screens dock and the pipeline inspector ---
+    // Hidden unless the server was started with DEV_TOOLS=1 (or "run.bat dev")
+    callServer('/health').then(({ dev_tools }) => {
+        document.querySelectorAll('.dev-only').forEach(el => { el.hidden = !dev_tools; });
+    }).catch(() => {});
+
     const pipelineModal = document.getElementById('pipeline-modal');
-    const closePipelineModalBtn = document.getElementById('close-pipeline-modal');
-    const pipelineLoading = document.getElementById('pipeline-loading');
+    const pipelineMessage = document.getElementById('pipeline-loading');
     const pipelineContent = document.getElementById('pipeline-content');
-    const pipelineMontageImg = document.getElementById('pipeline-montage-img');
+    const pipelineWorking = pipelineMessage.innerHTML;
 
-    if (closePipelineModalBtn && pipelineModal) {
-        closePipelineModalBtn.addEventListener('click', () => {
-            pipelineModal.style.display = 'none';
-        });
-    }
-
-    if (debugPipelineBtn && pipelineModal) {
-        debugPipelineBtn.addEventListener('click', async () => {
-            pipelineModal.style.display = 'flex';
-            pipelineLoading.style.display = 'block';
-            pipelineContent.style.display = 'none';
-
-            try {
-                const formData = new FormData();
-                const roomBlob = await imageToBlob(imageCache.roomImage);
-                formData.append('room', roomBlob, 'room.png');
-
-                if (imageCache.tileImage && imageCache.tileImage.src && activeFloorTile) {
-                    const tileBlob = await imageToBlob(imageCache.tileImage);
-                    formData.append('tile', tileBlob, 'tile.png');
-                }
-
-                const resp = await fetch('/api/debug_pipeline', {
-                    method: 'POST',
-                    body: formData
-                });
-                const data = await resp.json();
-
-                if (data.status === 'success' && data.montage) {
-                    pipelineMontageImg.src = data.montage;
-                    pipelineLoading.style.display = 'none';
-                    pipelineContent.style.display = 'block';
-                } else {
-                    pipelineLoading.innerHTML = `<p style="color: #ef4444;">Debug analysis failed: ${data.message || 'Unknown error'}</p>`;
-                }
-            } catch (err) {
-                console.error('Pipeline debug failed:', err);
-                pipelineLoading.innerHTML = `<p style="color: #ef4444;">Pipeline debug error: ${err.message}</p>`;
+    document.getElementById('close-pipeline-modal').addEventListener('click', () => {
+        pipelineModal.style.display = 'none';
+    });
+    document.getElementById('toolbar-debug-pipeline').addEventListener('click', async () => {
+        pipelineModal.style.display = 'flex';
+        pipelineMessage.innerHTML = pipelineWorking;
+        pipelineMessage.style.display = 'block';
+        pipelineContent.style.display = 'none';
+        try {
+            const formData = new FormData();
+            formData.append('room', cachedRoomBlob || await imageToBlob(imageCache.roomImage), 'room.jpg');
+            if (activeFloorTile) {
+                formData.append('tile', await loadTileFile(activeFloorTile, await loadTileImage(activeFloorTile)), 'tile.jpg');
             }
-        });
-    }
+            const data = await callServer('/api/debug_pipeline', { method: 'POST', body: formData });
+            document.getElementById('pipeline-montage-img').src = data.montage;
+            pipelineMessage.style.display = 'none';
+            pipelineContent.style.display = 'block';
+        } catch (err) {
+            console.error('Pipeline inspection failed:', err);
+            pipelineMessage.textContent = explain(err, 'The inspection failed. Please try again.');
+        }
+    });
 
-
+    document.getElementById('all-rooms-btn').addEventListener('click', () => showScreen('screen-dashboard'));
 
     // Compare: choose which side shows the original photo
     visualizerState.compareOriginalSide = 'right';
@@ -2716,122 +2847,16 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     // --- Custom Image Upload handlers ---
-    const handleUploadedFile = async (file) => {
+    const handleUploadedFile = (file) => {
         if (!file) return;
         
-        const reader = new FileReader();
-        reader.onload = async (event) => {
-            const imgDataUrl = event.target.result;
-            
-            showScreen('screen-workspace');
-            
-            const loading = document.getElementById('workspace-loading');
-            if (loading) {
-                document.getElementById('loading-text').textContent = 'Analyzing Custom Room...';
-                loading.style.display = 'flex';
-            }
-            
-            // Clear old state
-            visualizerState.maskDataUrl = null;
-            visualizerState.polygon = [];
-            visualizerState.floorQuad = [];
-            visualizerState.wallMaskDataUrl = null;
-            visualizerState.wallPolygon = [];
-            visualizerState.wallQuads = [];
-            visualizerState.serverRenderedImage = null;
-            imageCache.maskImage = new Image();
-            imageCache.wallMaskImage = new Image();
-            cachedRoomBlob = null;
-            cachedFloorMaskBlob = null;
-            cachedWallMaskBlob = null;
-            
-            try {
-                activeRoom = {
-                    id: 'custom-room',
-                    name: 'Custom Room Workspace',
-                    sub: 'User-uploaded custom room configuration',
-                    img: imgDataUrl,
-                    cardImg: imgDataUrl,
-                    baseScale: 1.0
-                };
-                document.getElementById('workspace-room-name').textContent = activeRoom.name;
-                document.getElementById('workspace-room-sub').textContent = activeRoom.sub;
-
-                await new Promise((resolve, reject) => {
-                    imageCache.roomImage.onload = resolve;
-                    imageCache.roomImage.onerror = reject;
-                    imageCache.roomImage.src = imgDataUrl;
-                });
-                
-                resizeCanvasToFit();
-                renderVisualizer();
-                
-                // Cache room blob for /api/visualize calls
-                cachedRoomBlob = file;
-                
-                const formData = new FormData();
-                formData.append('file', file);
-                
-                const apiRes = await fetch('/api/segment', {
-                    method: 'POST',
-                    body: formData
-                });
-                
-                if (!apiRes.ok) throw new Error('Custom segmentation failed');
-                
-                const data = await apiRes.json();
-                
-                if (data.floor_mask) {
-                    await new Promise((resolve) => {
-                        imageCache.maskImage.onload = resolve;
-                        imageCache.maskImage.onerror = resolve;
-                        imageCache.maskImage.src = data.floor_mask;
-                    });
-                    visualizerState.maskDataUrl = data.floor_mask;
-                    cachedFloorMaskBlob = dataUrlToBlob(data.floor_mask);
-                }
-                cachedFloorFgBlob = data.floor_fg_mask ? dataUrlToBlob(data.floor_fg_mask) : null;
-                cachedWallMaskBlob = data.wall_mask ? dataUrlToBlob(data.wall_mask) : null;
-                cachedWallFgBlob = data.wall_fg_mask ? dataUrlToBlob(data.wall_fg_mask) : null;
-                
-                visualizerState.polygon        = data.floor_polygon || [];
-                visualizerState.floorQuad      = data.floor_quad || [];
-                visualizerState.floorArea      = data.floor_area || null;
-                visualizerState.wallArea       = data.wall_area || null;
-                visualizerState.detectedObstacles = data.detected_obstacles || {};
-                visualizerState.pixelsPerMeter = data.pixels_per_meter || 0;
-                visualizerState.perspective    = data.perspective || null;
-
-                updateAreaPanel();
-                if (typeof updateCoveragePanel === 'function') updateCoveragePanel();
-
-                if (data.palette && typeof updatePaletteUI === 'function') {
-                    visualizerState.palette = data.palette;
-                    updatePaletteUI(data.palette);
-                }
-                if (data.room_metrics && typeof updateBOQCalculator === 'function') {
-                    updateBOQCalculator(data.room_metrics);
-                }
-
-                drawOutlineSVG(data.floor_polygon, data.width, data.height);
-                
-                if (activeFloorTile || activeWallTile) {
-                    requestServerVisualization();
-                } else {
-                    renderVisualizer();
-                }
-                
-            } catch (err) {
-                console.error('Custom image segmentation failed:', err);
-                renderVisualizer();
-            } finally {
-                if (loading) {
-                    document.getElementById('loading-text').textContent = 'Analyzing Room Layout...';
-                    loading.style.display = 'none';
-                }
-            }
-        };
-        reader.readAsDataURL(file);
+        showScreen('screen-workspace');
+        loadRoom({
+            id: 'custom-room',
+            name: 'Custom Room Workspace',
+            sub: 'User-uploaded custom room configuration',
+            baseScale: 1.0
+        }, file);
     };
 
     // Connect both workspace toolbar and select dashboard upload boxes
@@ -2862,44 +2887,31 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     // --- Tab Switcher Logic ---
-    document.querySelectorAll('.panel-nav-tab').forEach(tab => {
-        tab.addEventListener('click', () => {
-            document.querySelectorAll('.panel-nav-tab').forEach(t => t.classList.remove('active'));
-            tab.classList.add('active');
-            
-            document.querySelectorAll('.panel-tab-content').forEach(c => c.classList.remove('active-tab'));
-            const content = document.getElementById(tab.dataset.tab);
-            if (content) content.classList.add('active-tab');
+    function showPanelTab(tabId) {
+        document.querySelectorAll('.panel-nav-tab').forEach(t => {
+            t.classList.toggle('active', t.dataset.tab === tabId);
         });
+        document.querySelectorAll('.panel-tab-content').forEach(c => {
+            c.classList.toggle('active-tab', c.id === tabId);
+        });
+
+        // On phones the whole page scrolls, so start each tab at its top instead of
+        // wherever the previous tab had been scrolled to
+        if (!stackedLayout.matches) return;
+        const contentTop = document.getElementById(tabId).getBoundingClientRect().top;
+        const tabsBottom = document.querySelector('.panel-nav').getBoundingClientRect().bottom;
+        if (contentTop < tabsBottom) {
+            window.scrollBy({ top: contentTop - tabsBottom - 12, behavior: 'instant' });
+        }
+    }
+    document.querySelectorAll('.panel-nav-tab').forEach(tab => {
+        tab.addEventListener('click', () => showPanelTab(tab.dataset.tab));
     });
 
     // --- Pricing Calculator & Lead form ---
-    const lengthInput = document.getElementById('calc-length');
-    const widthInput = document.getElementById('calc-width');
-    const heightInput = document.getElementById('calc-height');
-    const fieldCalcHeight = document.getElementById('field-calc-height');
-    const resultArea = document.getElementById('result-area');
-    const resultCost = document.getElementById('result-cost');
-    const resultGst = document.getElementById('result-gst');
-    const resultShipping = document.getElementById('result-shipping');
-    const resultTotal = document.getElementById('result-total');
-    
-    if (lengthInput && widthInput) {
-        lengthInput.addEventListener('input', updateCostCalculator);
-        widthInput.addEventListener('input', updateCostCalculator);
-    }
-    if (heightInput) {
-        heightInput.addEventListener('input', updateCostCalculator);
-    }
-
-    // Helper to detect what surfaces are currently customized/visualized
-    function getVisualizedSurfacesState() {
-        const hasFloor = !!(activeFloorTile || visualizerState.activeFloorTileId);
-        const hasWall = !!(activeWallTile || visualizerState.activeWallTileId);
-        let mode = 'floor';
-        if (hasFloor && hasWall) mode = 'both';
-        else if (hasWall) mode = 'wall';
-        return { hasFloor, hasWall, isBoth: (hasFloor && hasWall), mode };
+    // Which surfaces have a new tile; with none, the quote shows the floor as an example
+    function tiledSurfaces() {
+        return activeWallTile ? (activeFloorTile ? 'both' : 'wall') : 'floor';
     }
 
     // Calculator Surface Mode Switcher
@@ -2924,9 +2936,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 }
             }
         });
-        if (typeof renderQuoteMaterialsContainer === 'function') {
-            renderQuoteMaterialsContainer();
-        }
+        renderQuoteMaterialsContainer();
         updateCostCalculator();
     }
 
@@ -2948,9 +2958,10 @@ document.addEventListener('DOMContentLoaded', () => {
         diagonal: 'Diagonal', diagonal_brick: 'Diagonal Brick', herringbone: 'Herringbone',
         chevron: 'Chevron', basketweave: 'Basketweave', windmill: 'Pinwheel', slab: 'Slab',
     };
-    function currentFloorLayoutName() {
-        if (visualizerState.slab) return 'Slab / Bookmatch';
-        return PATTERN_LABELS[visualizerState.pattern] || 'Grid';
+    function layoutName(surface) {
+        const isWall = surface === 'wall';
+        if (isWall ? visualizerState.wallSlab : visualizerState.slab) return 'Slab / Bookmatch';
+        return PATTERN_LABELS[isWall ? visualizerState.wallPattern : visualizerState.pattern] || 'Grid';
     }
 
     function initBOQControls() {
@@ -2959,20 +2970,8 @@ document.addEventListener('DOMContentLoaded', () => {
             btn.addEventListener('click', () => {
                 const fmt = btn.dataset.format;
                 if (!fmt) return;
-                activeBoqFormat = fmt;
-                document.querySelectorAll('.boq-format-btn[data-format]').forEach(b => {
-                    b.classList.toggle('active', b.dataset.format === fmt);
-                });
-                const fmtLabel = document.getElementById('calc-format-label');
-                const FORMAT_INFO = {
-                    '600x600': '600x600 mm (15.5 sqft/box)',
-                    '600x1200': '600x1200 mm (GVT Slab)',
-                    '200x1200': '200x1200 mm (Wood Plank)',
-                    '300x600': '300x600 mm (Subway Wall)'
-                };
-                if (fmtLabel) fmtLabel.textContent = FORMAT_INFO[fmt] || fmt;
+                boxChoice = fmt;
                 updateBOQCalculator();
-                updateCostCalculator();
             });
         });
 
@@ -2981,17 +2980,8 @@ document.addEventListener('DOMContentLoaded', () => {
             btn.addEventListener('click', () => {
                 const waste = parseInt(btn.dataset.waste, 10);
                 if (!waste) return;
-                activeBoqWastagePct = waste;
-                document.querySelectorAll('.boq-format-btn[data-waste]').forEach(b => {
-                    b.classList.toggle('active', parseInt(b.dataset.waste, 10) === waste);
-                });
-                const wasteText = waste === 15 ? '+15% (Diagonal / Herringbone)' : '+10% (Straight Grid)';
-                const wLabel1 = document.getElementById('boq-wastage-label');
-                if (wLabel1) wLabel1.textContent = wasteText;
-                const wLabel2 = document.getElementById('calc-wastage-label');
-                if (wLabel2) wLabel2.textContent = wasteText;
+                wastageChoice = waste;
                 updateBOQCalculator();
-                updateCostCalculator();
             });
         });
 
@@ -3007,523 +2997,160 @@ document.addEventListener('DOMContentLoaded', () => {
     initBOQControls();
 
     function updateCostCalculator() {
-        const metrics = visualizerState.roomMetrics || {};
-        const netFloorSqft = metrics.floor_area_sqft || (metrics.floor_area_m2 ? Math.round(metrics.floor_area_m2 * 10.7639) : 180);
-        const grossFloorSqft = metrics.gross_floor_sqft || Math.round(netFloorSqft * 1.12);
-        const netWallSqft = metrics.wall_area_sqft || (metrics.wall_area_m2 ? Math.round(metrics.wall_area_m2 * 10.7639) : 240);
-        const grossWallSqft = metrics.gross_wall_sqft || Math.round(netWallSqft * 1.15);
-        const skirtingFt = metrics.skirting_linear_ft || (metrics.perimeter_ft ? Math.round(metrics.perimeter_ft - 3.3) : 48);
-        const skirtingStrips = Math.ceil((skirtingFt / 3.28084) / 2.4);
+        const estimate = calculateEstimate(activeCalcSurface);
+        const { room, floor, wall } = estimate;
+        const both = activeCalcSurface === 'both';
+        updateQuoteOptionsUI(estimate);
 
-        const FORMAT_INFO = {
-            '600x600': { sqftPerBox: 15.5, tilesPerBox: 4, label: '600x600 mm (15.5 sqft/box)' },
-            '600x1200': { sqftPerBox: 15.5, tilesPerBox: 2, label: '600x1200 mm (GVT Slab)' },
-            '200x1200': { sqftPerBox: 12.9, tilesPerBox: 5, label: '200x1200 mm (Wood Plank)' },
-            '300x600': { sqftPerBox: 15.5, tilesPerBox: 8, label: '300x600 mm (Subway Wall)' }
+        currentEstimate = {
+            netSqft: estimate.netSqft,
+            boxes: estimate.boxes,
+            adhesiveBags: estimate.adhesiveBags,
+            total: estimate.total,
         };
 
-        const fmt = FORMAT_INFO[activeBoqFormat] || FORMAT_INFO['600x600'];
-        const wastageMult = 1.0 + (activeBoqWastagePct / 100.0);
-
-        const floorTileObj = (TILE_CATALOG.find(t => t.id === visualizerState.activeFloorTileId) || activeFloorTile || materialsData[0]) || { brand: 'Studio', name: 'Premium Floor Tile', specs: '600x600 mm', price: 75, img: 'assets/sample_tile_1.png' };
-        const wallTileObj = (TILE_CATALOG.find(t => t.id === visualizerState.activeWallTileId) || activeWallTile || materialsData[1] || materialsData[0]) || { brand: 'Studio', name: 'Premium Wall Marble', specs: '300x600 mm', price: 95, img: 'assets/sample_tile_1.png' };
-
-        const floorPrice = floorTileObj ? floorTileObj.price : 75;
-        const wallPrice = wallTileObj ? wallTileObj.price : 95;
-
-        let activeNetSqft = 0;
-        let activeGrossSqft = 0;
-        let activeSkirtingFt = 0;
-        let activeSkirtingPcs = 0;
-        let floorSupplyCost = 0;
-        let wallSupplyCost = 0;
-        let tileSupplyCost = 0;
-        let floorBoxes = 0;
-        let wallBoxes = 0;
-
-        if (activeCalcSurface === 'floor') {
-            activeNetSqft = netFloorSqft;
-            activeGrossSqft = Math.round(netFloorSqft * wastageMult);
-            activeSkirtingFt = skirtingFt;
-            activeSkirtingPcs = skirtingStrips;
-            floorBoxes = Math.ceil(activeGrossSqft / fmt.sqftPerBox);
-            floorSupplyCost = Math.round(floorBoxes * fmt.sqftPerBox * floorPrice);
-            tileSupplyCost = floorSupplyCost;
-        } else if (activeCalcSurface === 'wall') {
-            activeNetSqft = netWallSqft;
-            activeGrossSqft = Math.round(netWallSqft * wastageMult);
-            activeSkirtingFt = 0;
-            activeSkirtingPcs = 0;
-            wallBoxes = Math.ceil(activeGrossSqft / fmt.sqftPerBox);
-            wallSupplyCost = Math.round(wallBoxes * fmt.sqftPerBox * wallPrice);
-            tileSupplyCost = wallSupplyCost;
+        if (!room.measured) {
+            setText('calc-net-sqft', room.statusText);
+        } else if (both) {
+            setText('calc-net-sqft', `${estimate.netSqft} sq.ft (${floor.net} Flr + ${wall.net} Wall)`);
         } else {
-            // both surfaces
-            activeNetSqft = netFloorSqft + netWallSqft;
-            const grossFloor = Math.round(netFloorSqft * wastageMult);
-            const grossWall = Math.round(netWallSqft * wastageMult);
-            activeGrossSqft = grossFloor + grossWall;
-            activeSkirtingFt = skirtingFt;
-            activeSkirtingPcs = skirtingStrips;
+            setText('calc-net-sqft', `${estimate.netSqft} sq.ft (${(estimate.netSqft / SQFT_PER_M2).toFixed(1)} m²)`);
+        }
+        setText('calc-gross-sqft', `With wastage: ${estimate.grossSqft} sq.ft (${estimate.wastageText})`);
 
-            floorBoxes = Math.ceil(grossFloor / fmt.sqftPerBox);
-            wallBoxes = Math.ceil(grossWall / fmt.sqftPerBox);
-            floorSupplyCost = Math.round(floorBoxes * fmt.sqftPerBox * floorPrice);
-            wallSupplyCost = Math.round(wallBoxes * fmt.sqftPerBox * wallPrice);
-            tileSupplyCost = floorSupplyCost + wallSupplyCost;
+        if (both) {
+            setText('result-boxes', `${estimate.boxes} Boxes (Floor: ${floor.boxes} · Wall: ${wall.boxes})`);
+            setText('calc-tiles-note', `${estimate.tiles.toLocaleString()} Tiles (${floor.tiles} Floor · ${wall.tiles} Wall)`);
+        } else {
+            const part = floor || wall;
+            setText('result-boxes', part.boxes ? `${part.boxes} Boxes (${(part.boxes * part.box.sqftPerBox).toFixed(1)} sq.ft)` : '-- Boxes');
+            setText('calc-tiles-note', `${part.tiles.toLocaleString()} Individual Tiles`);
         }
 
-        const totalBoxesNeeded = (activeCalcSurface === 'both') ? (floorBoxes + wallBoxes) : Math.ceil(activeGrossSqft / fmt.sqftPerBox);
-        const totalTilesNeeded = (activeCalcSurface === 'both') ? ((floorBoxes + wallBoxes) * fmt.tilesPerBox) : (totalBoxesNeeded * fmt.tilesPerBox);
-        const totalM2 = activeNetSqft / 10.7639;
-        const adhesiveBags = activeNetSqft > 0 ? Math.ceil(totalM2 / 3.5) : 0;
-        const groutKg = activeNetSqft > 0 ? (totalM2 * 0.14).toFixed(1) : '0.0';
-
-        const adhesiveCost = adhesiveBags * 450;
-        const groutCost = Math.round(parseFloat(groutKg) * 120);
-        const skirtingCost = activeSkirtingPcs * 650;
-        const subtotal = tileSupplyCost + adhesiveCost + groutCost + skirtingCost;
-        const gst = Math.round(subtotal * 0.18);
-        const shipping = activeNetSqft > 0 ? 1500 : 0;
-        const grandTotal = subtotal + gst + shipping;
-
-        // Update DOM elements
-        const elNetSqft = document.getElementById('calc-net-sqft');
-        if (elNetSqft) {
-            if (activeCalcSurface === 'both') {
-                elNetSqft.textContent = `${activeNetSqft.toFixed(1)} sq.ft (${netFloorSqft} Flr + ${netWallSqft} Wall)`;
-            } else {
-                elNetSqft.textContent = `${activeNetSqft.toFixed(1)} sq.ft (${(activeNetSqft / 10.7639).toFixed(1)} m²)`;
-            }
-        }
-
-        const elGrossSqft = document.getElementById('calc-gross-sqft');
-        if (elGrossSqft) elGrossSqft.textContent = `Gross: ${activeGrossSqft} sq.ft (+${activeBoqWastagePct}%)`;
-
-        const elBoxes = document.getElementById('result-boxes');
-        if (elBoxes) {
-            if (activeCalcSurface === 'both') {
-                elBoxes.textContent = `${totalBoxesNeeded} Boxes (Floor: ${floorBoxes} · Wall: ${wallBoxes})`;
-            } else {
-                elBoxes.textContent = totalBoxesNeeded ? `${totalBoxesNeeded} Boxes (${(totalBoxesNeeded * fmt.sqftPerBox).toFixed(1)} sq.ft)` : '-- Boxes';
-            }
-        }
-
-        const elTiles = document.getElementById('calc-tiles-note');
-        if (elTiles) {
-            if (activeCalcSurface === 'both') {
-                elTiles.textContent = `${totalTilesNeeded.toLocaleString()} Tiles (${floorBoxes * fmt.tilesPerBox} Floor · ${wallBoxes * fmt.tilesPerBox} Wall)`;
-            } else {
-                elTiles.textContent = `${totalTilesNeeded.toLocaleString()} Individual Tiles`;
-            }
-        }
-
-        const elAdhVal = document.getElementById('calc-adhesive-val');
-        if (elAdhVal) elAdhVal.textContent = `${adhesiveBags} Bags (20kg)`;
-
-        const elGrtVal = document.getElementById('calc-grout-val');
-        if (elGrtVal) elGrtVal.textContent = `${groutKg} kg Epoxy Resin`;
-
-        const elSkVal = document.getElementById('calc-skirting-val');
-        if (elSkVal) elSkVal.textContent = activeSkirtingFt > 0 ? `${activeSkirtingFt} lin.ft` : 'None (Wall Only)';
-
-        const elSkStrips = document.getElementById('calc-skirting-strips');
-        if (elSkStrips) elSkStrips.textContent = activeSkirtingPcs > 0 ? `${activeSkirtingPcs} pcs (2.4m length)` : '--';
+        setText('calc-adhesive-val', `${estimate.adhesiveBags} Bags (20kg)`);
+        setText('calc-grout-val', `${estimate.groutKg.toFixed(1)} kg Epoxy Resin`);
+        setText('calc-skirting-val', estimate.skirtingFt > 0 ? `${estimate.skirtingFt} lin.ft` : (room.measured ? 'None (Wall Only)' : '--'));
+        setText('calc-skirting-strips', estimate.skirtingPcs > 0 ? `${estimate.skirtingPcs} pcs (2.4m length)` : '--');
 
         const rowSkirting = document.getElementById('row-skirting-cost');
-        if (rowSkirting) rowSkirting.style.display = activeSkirtingPcs > 0 ? 'flex' : 'none';
-
-        const elLabelTileSupply = document.getElementById('label-tile-supply');
+        if (rowSkirting) rowSkirting.style.display = estimate.skirtingPcs > 0 ? 'flex' : 'none';
         const rowWallCost = document.getElementById('row-wall-tile-cost');
-        const elWallCost = document.getElementById('result-wall-cost');
+        if (rowWallCost) rowWallCost.style.display = both ? 'flex' : 'none';
+        setText('label-tile-supply', floor ? 'Floor Tile Supply' : 'Wall Tile Supply');
+        setText('result-cost', rupees((floor || wall).cost));
+        if (both) setText('result-wall-cost', rupees(wall.cost));
 
-        const elCost = document.getElementById('result-cost');
-        if (activeCalcSurface === 'both') {
-            if (elLabelTileSupply) elLabelTileSupply.textContent = 'Floor Tile Supply';
-            if (elCost) elCost.textContent = `₹${floorSupplyCost.toLocaleString('en-IN')}`;
-            if (rowWallCost) rowWallCost.style.display = 'flex';
-            if (elWallCost) elWallCost.textContent = `₹${wallSupplyCost.toLocaleString('en-IN')}`;
-        } else if (activeCalcSurface === 'wall') {
-            if (elLabelTileSupply) elLabelTileSupply.textContent = 'Wall Tile Supply';
-            if (elCost) elCost.textContent = `₹${wallSupplyCost.toLocaleString('en-IN')}`;
-            if (rowWallCost) rowWallCost.style.display = 'none';
-        } else {
-            if (elLabelTileSupply) elLabelTileSupply.textContent = 'Floor Tile Supply';
-            if (elCost) elCost.textContent = `₹${floorSupplyCost.toLocaleString('en-IN')}`;
-            if (rowWallCost) rowWallCost.style.display = 'none';
-        }
-
-        const elAdhCost = document.getElementById('result-adhesive-cost');
-        if (elAdhCost) elAdhCost.textContent = `₹${adhesiveCost.toLocaleString('en-IN')}`;
-
-        const elGrtCost = document.getElementById('result-grout-cost');
-        if (elGrtCost) elGrtCost.textContent = `₹${groutCost.toLocaleString('en-IN')}`;
-
-        const elSkCost = document.getElementById('result-skirting-cost');
-        if (elSkCost) elSkCost.textContent = `₹${skirtingCost.toLocaleString('en-IN')}`;
-
-        const elSub = document.getElementById('result-subtotal');
-        if (elSub) elSub.textContent = `₹${subtotal.toLocaleString('en-IN')}`;
-
-        const elGst = document.getElementById('result-gst');
-        if (elGst) elGst.textContent = `₹${gst.toLocaleString('en-IN')}`;
-
-        const elShip = document.getElementById('result-shipping');
-        if (elShip) elShip.textContent = `₹${shipping.toLocaleString('en-IN')}`;
-
-        const elTot = document.getElementById('result-total');
-        if (elTot) elTot.textContent = `₹${grandTotal.toLocaleString('en-IN')}`;
+        setText('result-adhesive-cost', rupees(estimate.adhesiveCost));
+        setText('result-grout-cost', rupees(estimate.groutCost));
+        setText('result-skirting-cost', rupees(estimate.skirtingCost));
+        setText('result-subtotal', rupees(estimate.subtotal));
+        setText('result-gst', rupees(estimate.gst));
+        setText('result-shipping', rupees(estimate.shipping));
+        setText('result-total', rupees(estimate.total));
     }
 
-    const btnPrintQuote = document.getElementById('btn-print-quote');
-    if (btnPrintQuote) {
-        btnPrintQuote.addEventListener('click', () => {
-            try {
-                const quoteId = 'BSY-' + new Date().getFullYear() + '-' + Math.floor(1000 + Math.random() * 9000);
-                const pdfQuoteId = document.getElementById('pdf-quote-id');
-                const pdfDate = document.getElementById('pdf-date');
-                if (pdfQuoteId) pdfQuoteId.textContent = quoteId;
-                if (pdfDate) pdfDate.textContent = new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
+    document.getElementById('btn-print-quote').addEventListener('click', async () => {
+        if (!getRoomMeasurements().measured) {
+            alert(visualizerState.roomStatus === 'failed'
+                ? 'This room could not be measured. Please enter your room size, then print the quote.'
+                : 'This room is still being measured. Please try again in a few seconds.');
+            return;
+        }
+        try {
+            fillPrintedQuote();
+            // Print only once every picture on the page is ready
+            const pictures = [...document.querySelectorAll('#printable-pdf-quote img')];
+            await Promise.all(pictures.map(img => img.decode().catch(() => {})));
+            window.print();
+        } catch (err) {
+            console.error('Quote printing failed:', err);
+            alert('The quote could not be prepared. Please reload the page and try again.');
+        }
+    });
 
-                const nameVal = document.getElementById('form-name')?.value || 'Valued Client';
-                const phoneVal = document.getElementById('form-phone')?.value || '--';
-                const emailVal = document.getElementById('form-email')?.value || '--';
-                const cityVal = document.getElementById('form-city')?.value || '--';
-
-                const pdfClientName = document.getElementById('pdf-client-name');
-                const pdfClientPhone = document.getElementById('pdf-client-phone');
-                const pdfClientEmail = document.getElementById('pdf-client-email');
-                const pdfClientCity = document.getElementById('pdf-client-city');
-
-                if (pdfClientName) pdfClientName.textContent = nameVal;
-                if (pdfClientPhone) pdfClientPhone.textContent = phoneVal;
-                if (pdfClientEmail) pdfClientEmail.textContent = emailVal;
-                if (pdfClientCity) pdfClientCity.textContent = cityVal;
-
-                const viz = getVisualizedSurfacesState();
-                const currentSurfaceTarget = activeCalcSurface || viz.mode;
-                const targetText = currentSurfaceTarget === 'both' ? 'Floor & Wall Tiling (Both Surfaces)' : (currentSurfaceTarget === 'wall' ? 'Wall Cladding & Tiles' : 'Flooring Tiles & Planks');
-                const pdfTarget = document.getElementById('pdf-target');
-                if (pdfTarget) pdfTarget.textContent = targetText;
-
-                const metrics = visualizerState.roomMetrics || {};
-                const netFloorSqft = metrics.floor_area_sqft || (metrics.floor_area_m2 ? Math.round(metrics.floor_area_m2 * 10.7639) : 180);
-                const netWallSqft = metrics.wall_area_sqft || (metrics.wall_area_m2 ? Math.round(metrics.wall_area_m2 * 10.7639) : 240);
-                const skirtingFt = metrics.skirting_linear_ft || (metrics.perimeter_ft ? Math.round(metrics.perimeter_ft - 3.3) : 48);
-                const skirtingStrips = Math.ceil((skirtingFt / 3.28084) / 2.4);
-
-                const FORMAT_INFO = {
-                    '600x600': { sqftPerBox: 15.5, tilesPerBox: 4 },
-                    '600x1200': { sqftPerBox: 15.5, tilesPerBox: 2 },
-                    '200x1200': { sqftPerBox: 12.9, tilesPerBox: 5 },
-                    '300x600': { sqftPerBox: 15.5, tilesPerBox: 8 }
-                };
-                const fmt = FORMAT_INFO[activeBoqFormat] || FORMAT_INFO['600x600'];
-                const wastageMult = 1.0 + (activeBoqWastagePct / 100.0);
-
-                const floorTileObj = (TILE_CATALOG.find(t => t.id === visualizerState.activeFloorTileId) || activeFloorTile || materialsData[0]) || { brand: 'Studio', name: 'Premium Floor Tile', specs: '600x600 mm', price: 75, img: 'assets/sample_tile_1.png' };
-                const wallTileObj = (TILE_CATALOG.find(t => t.id === visualizerState.activeWallTileId) || activeWallTile || materialsData[1] || materialsData[0]) || { brand: 'Studio', name: 'Premium Wall Marble', specs: '300x600 mm', price: 95, img: 'assets/sample_tile_1.png' };
-
-                const pdfRoomDims = document.getElementById('pdf-room-dims');
-                const pdfNetSqft = document.getElementById('pdf-net-sqft');
-                const pdfPatternName = document.getElementById('pdf-pattern-name');
-
-                const rWidth = metrics.width_ft || 15.0;
-                const rDepth = metrics.depth_ft || 12.0;
-                const rHeight = metrics.height_ft || 9.3;
-                if (pdfRoomDims) pdfRoomDims.textContent = `${rWidth} ft × ${rDepth} ft (Height: ${rHeight} ft)`;
-
-                let activeNetSqft = 0;
-                let activeGrossSqft = 0;
-                let activeSkirtingPcs = 0;
-                let floorCost = 0;
-                let wallCost = 0;
-                let floorBoxes = 0;
-                let wallBoxes = 0;
-                let floorTiles = 0;
-                let wallTiles = 0;
-
-                if (currentSurfaceTarget === 'floor') {
-                    activeNetSqft = netFloorSqft;
-                    activeGrossSqft = Math.round(netFloorSqft * wastageMult);
-                    activeSkirtingPcs = skirtingStrips;
-                    floorBoxes = Math.ceil(activeGrossSqft / fmt.sqftPerBox);
-                    floorTiles = floorBoxes * fmt.tilesPerBox;
-                    floorCost = Math.round(floorBoxes * fmt.sqftPerBox * floorTileObj.price);
-                    if (pdfNetSqft) pdfNetSqft.textContent = `${netFloorSqft} sq.ft (Net Floor Coverage)`;
-                    if (pdfPatternName) pdfPatternName.textContent = `${currentFloorLayoutName()} · Format: ${activeBoqFormat} (+${activeBoqWastagePct}% Allowance)`;
-                } else if (currentSurfaceTarget === 'wall') {
-                    activeNetSqft = netWallSqft;
-                    activeGrossSqft = Math.round(netWallSqft * wastageMult);
-                    activeSkirtingPcs = 0;
-                    wallBoxes = Math.ceil(activeGrossSqft / fmt.sqftPerBox);
-                    wallTiles = wallBoxes * fmt.tilesPerBox;
-                    wallCost = Math.round(wallBoxes * fmt.sqftPerBox * wallTileObj.price);
-                    if (pdfNetSqft) pdfNetSqft.textContent = `${netWallSqft} sq.ft (Net Wall Cladding)`;
-                    if (pdfPatternName) pdfPatternName.textContent = `${(PATTERN_LABELS[visualizerState.wallPattern] || 'Grid')} · Format: ${activeBoqFormat} (+${activeBoqWastagePct}% Allowance)`;
-                } else {
-                    activeNetSqft = netFloorSqft + netWallSqft;
-                    const gf = Math.round(netFloorSqft * wastageMult);
-                    const gw = Math.round(netWallSqft * wastageMult);
-                    activeGrossSqft = gf + gw;
-                    activeSkirtingPcs = skirtingStrips;
-                    floorBoxes = Math.ceil(gf / fmt.sqftPerBox);
-                    floorTiles = floorBoxes * fmt.tilesPerBox;
-                    wallBoxes = Math.ceil(gw / fmt.sqftPerBox);
-                    wallTiles = wallBoxes * fmt.tilesPerBox;
-                    floorCost = Math.round(floorBoxes * fmt.sqftPerBox * floorTileObj.price);
-                    wallCost = Math.round(wallBoxes * fmt.sqftPerBox * wallTileObj.price);
-                    if (pdfNetSqft) pdfNetSqft.textContent = `Floor: ${netFloorSqft} sq.ft | Wall: ${netWallSqft} sq.ft (Total: ${activeNetSqft} sq.ft)`;
-                    if (pdfPatternName) pdfPatternName.textContent = `Floor: ${currentFloorLayoutName()} · Wall: ${(PATTERN_LABELS[visualizerState.wallPattern] || 'Grid')} · Format: ${activeBoqFormat} (+${activeBoqWastagePct}%)`;
-                }
-
-                const canvasEl = document.getElementById('visualizer-canvas');
-                const pdfRenderedImg = document.getElementById('pdf-rendered-img');
-                if (canvasEl && pdfRenderedImg) {
-                    try {
-                        pdfRenderedImg.src = canvasEl.toDataURL('image/jpeg', 0.92);
-                    } catch (e) {
-                        console.log('Canvas export fallback:', e);
-                        if (imageCache.roomImage && imageCache.roomImage.src) {
-                            pdfRenderedImg.src = imageCache.roomImage.src;
-                        }
-                    }
-                }
-
-                // Swatch configuration in PDF
-                const pdfVisualGrid = document.getElementById('pdf-visual-grid');
-                const pdfFloorSwatchBox = document.getElementById('pdf-floor-swatch-box');
-                const pdfWallSwatchBox = document.getElementById('pdf-wall-swatch-box');
-                const pdfFloorSwatchLabel = document.getElementById('pdf-floor-swatch-label');
-
-                const pdfSwatchImg = document.getElementById('pdf-swatch-img');
-                const pdfTileName = document.getElementById('pdf-tile-name');
-                const pdfTileSpecs = document.getElementById('pdf-tile-specs');
-                const pdfTileUnitPrice = document.getElementById('pdf-tile-unit-price');
-
-                const pdfWallSwatchImg = document.getElementById('pdf-wall-swatch-img');
-                const pdfWallTileName = document.getElementById('pdf-wall-tile-name');
-                const pdfWallTileSpecs = document.getElementById('pdf-wall-tile-specs');
-                const pdfWallTileUnitPrice = document.getElementById('pdf-wall-tile-unit-price');
-
-                if (currentSurfaceTarget === 'both') {
-                    if (pdfVisualGrid) pdfVisualGrid.classList.add('dual-tiles');
-                    if (pdfFloorSwatchBox) pdfFloorSwatchBox.style.display = 'block';
-                    if (pdfWallSwatchBox) pdfWallSwatchBox.style.display = 'block';
-                    if (pdfFloorSwatchLabel) pdfFloorSwatchLabel.textContent = 'FLOOR TILE MATERIAL';
-
-                    if (pdfSwatchImg) pdfSwatchImg.src = floorTileObj.img || '';
-                    if (pdfTileName) pdfTileName.textContent = `${floorTileObj.brand} - ${floorTileObj.name}`;
-                    if (pdfTileSpecs) pdfTileSpecs.textContent = `${floorTileObj.specs} · Layout: ${currentFloorLayoutName()}`;
-                    if (pdfTileUnitPrice) pdfTileUnitPrice.textContent = `₹${floorTileObj.price} / sq.ft`;
-
-                    if (pdfWallSwatchImg) pdfWallSwatchImg.src = wallTileObj.img || '';
-                    if (pdfWallTileName) pdfWallTileName.textContent = `${wallTileObj.brand} - ${wallTileObj.name}`;
-                    if (pdfWallTileSpecs) pdfWallTileSpecs.textContent = `${wallTileObj.specs} · Layout: ${(PATTERN_LABELS[visualizerState.wallPattern] || 'Grid')}`;
-                    if (pdfWallTileUnitPrice) pdfWallTileUnitPrice.textContent = `₹${wallTileObj.price} / sq.ft`;
-                } else if (currentSurfaceTarget === 'wall') {
-                    if (pdfVisualGrid) pdfVisualGrid.classList.remove('dual-tiles');
-                    if (pdfFloorSwatchBox) pdfFloorSwatchBox.style.display = 'none';
-                    if (pdfWallSwatchBox) pdfWallSwatchBox.style.display = 'block';
-
-                    if (pdfWallSwatchImg) pdfWallSwatchImg.src = wallTileObj.img || '';
-                    if (pdfWallTileName) pdfWallTileName.textContent = `${wallTileObj.brand} - ${wallTileObj.name}`;
-                    if (pdfWallTileSpecs) pdfWallTileSpecs.textContent = `${wallTileObj.specs} · Layout: ${(PATTERN_LABELS[visualizerState.wallPattern] || 'Grid')}`;
-                    if (pdfWallTileUnitPrice) pdfWallTileUnitPrice.textContent = `₹${wallTileObj.price} / sq.ft`;
-                } else {
-                    if (pdfVisualGrid) pdfVisualGrid.classList.remove('dual-tiles');
-                    if (pdfFloorSwatchBox) pdfFloorSwatchBox.style.display = 'block';
-                    if (pdfWallSwatchBox) pdfWallSwatchBox.style.display = 'none';
-                    if (pdfFloorSwatchLabel) pdfFloorSwatchLabel.textContent = 'FLOOR TILE MATERIAL';
-
-                    if (pdfSwatchImg) pdfSwatchImg.src = floorTileObj.img || '';
-                    if (pdfTileName) pdfTileName.textContent = `${floorTileObj.brand} - ${floorTileObj.name}`;
-                    if (pdfTileSpecs) pdfTileSpecs.textContent = `${floorTileObj.specs} · Layout: ${currentFloorLayoutName()}`;
-                    if (pdfTileUnitPrice) pdfTileUnitPrice.textContent = `₹${floorTileObj.price} / sq.ft`;
-                }
-
-                // Populate BOM table rows dynamically
-                const tbody = document.querySelector('.pdf-bom-table tbody');
-                let bomHtml = '';
-
-                if (currentSurfaceTarget === 'floor') {
-                    bomHtml += `
-                    <tr>
-                        <td>1</td>
-                        <td><strong>Floor Tile: ${floorTileObj.brand} - ${floorTileObj.name}</strong></td>
-                        <td>${floorTileObj.specs} · ${currentFloorLayoutName()}</td>
-                        <td>${activeGrossSqft} sq.ft (${floorBoxes} Boxes / ${floorTiles} Tiles)</td>
-                        <td>₹${floorTileObj.price} / sq.ft</td>
-                        <td style="text-align:right;">₹${floorCost.toLocaleString('en-IN')}</td>
-                    </tr>`;
-                } else if (currentSurfaceTarget === 'wall') {
-                    bomHtml += `
-                    <tr>
-                        <td>1</td>
-                        <td><strong>Wall Tile: ${wallTileObj.brand} - ${wallTileObj.name}</strong></td>
-                        <td>${wallTileObj.specs} · ${(PATTERN_LABELS[visualizerState.wallPattern] || 'Grid')}</td>
-                        <td>${activeGrossSqft} sq.ft (${wallBoxes} Boxes / ${wallTiles} Tiles)</td>
-                        <td>₹${wallTileObj.price} / sq.ft</td>
-                        <td style="text-align:right;">₹${wallCost.toLocaleString('en-IN')}</td>
-                    </tr>`;
-                } else {
-                    bomHtml += `
-                    <tr>
-                        <td>1</td>
-                        <td><strong>Floor Tile: ${floorTileObj.brand} - ${floorTileObj.name}</strong></td>
-                        <td>${floorTileObj.specs} · ${currentFloorLayoutName()}</td>
-                        <td>${Math.round(netFloorSqft * wastageMult)} sq.ft (${floorBoxes} Boxes / ${floorTiles} Tiles)</td>
-                        <td>₹${floorTileObj.price} / sq.ft</td>
-                        <td style="text-align:right;">₹${floorCost.toLocaleString('en-IN')}</td>
-                    </tr>
-                    <tr>
-                        <td>2</td>
-                        <td><strong>Wall Tile: ${wallTileObj.brand} - ${wallTileObj.name}</strong></td>
-                        <td>${wallTileObj.specs} · ${(PATTERN_LABELS[visualizerState.wallPattern] || 'Grid')}</td>
-                        <td>${Math.round(netWallSqft * wastageMult)} sq.ft (${wallBoxes} Boxes / ${wallTiles} Tiles)</td>
-                        <td>₹${wallTileObj.price} / sq.ft</td>
-                        <td style="text-align:right;">₹${wallCost.toLocaleString('en-IN')}</td>
-                    </tr>`;
-                }
-
-                const totalM2 = activeNetSqft / 10.7639;
-                const adhesiveBags = activeNetSqft > 0 ? Math.ceil(totalM2 / 3.5) : 0;
-                const groutKg = activeNetSqft > 0 ? (totalM2 * 0.14).toFixed(1) : '0.0';
-                const adhesiveCost = adhesiveBags * 450;
-                const groutCost = Math.round(parseFloat(groutKg) * 120);
-                const skirtingCost = activeSkirtingPcs * 650;
-
-                let rowNum = (currentSurfaceTarget === 'both') ? 3 : 2;
-
-                bomHtml += `
-                <tr>
-                    <td>${rowNum++}</td>
-                    <td>Tile Thinset Adhesive (20kg Bags)</td>
-                    <td>High Bond Polymer Modified</td>
-                    <td>${adhesiveBags} Bags</td>
-                    <td>₹450 / Bag</td>
-                    <td style="text-align:right;">₹${adhesiveCost.toLocaleString('en-IN')}</td>
-                </tr>
-                <tr>
-                    <td>${rowNum++}</td>
-                    <td>Epoxy / Polymer Grout (kg)</td>
-                    <td>Matching Joint Filler</td>
-                    <td>${groutKg} kg</td>
-                    <td>₹120 / kg</td>
-                    <td style="text-align:right;">₹${groutCost.toLocaleString('en-IN')}</td>
-                </tr>`;
-
-                if (activeSkirtingPcs > 0) {
-                    bomHtml += `
-                    <tr>
-                        <td>${rowNum++}</td>
-                        <td>MDF Baseboard Skirting Strips</td>
-                        <td>2.4m Moisture Resistant (Bullnose)</td>
-                        <td>${activeSkirtingPcs} Strips (${skirtingFt} lin.ft)</td>
-                        <td>₹650 / Strip</td>
-                        <td style="text-align:right;">₹${skirtingCost.toLocaleString('en-IN')}</td>
-                    </tr>`;
-                }
-
-                bomHtml += `
-                <tr>
-                    <td>${rowNum++}</td>
-                    <td>Freight, Transport & Handling</td>
-                    <td>Doorstep Logistics Delivery</td>
-                    <td>1 Service</td>
-                    <td>₹1,500</td>
-                    <td style="text-align:right;">₹1,500</td>
-                </tr>`;
-
-                if (tbody) tbody.innerHTML = bomHtml;
-
-                const tileMatCost = floorCost + wallCost;
-                const shipping = activeNetSqft > 0 ? 1500 : 0;
-                const subtotal = tileMatCost + adhesiveCost + groutCost + skirtingCost;
-                const gst = Math.round(subtotal * 0.18);
-                const grandTotal = subtotal + gst + shipping;
-
-                const pdfSubtotal = document.getElementById('pdf-subtotal');
-                const pdfGst = document.getElementById('pdf-gst');
-                const pdfGrandTotal = document.getElementById('pdf-grand-total');
-
-                if (pdfSubtotal) pdfSubtotal.textContent = `₹${subtotal.toLocaleString('en-IN')}`;
-                if (pdfGst) pdfGst.textContent = `₹${gst.toLocaleString('en-IN')}`;
-                if (pdfGrandTotal) pdfGrandTotal.textContent = `₹${grandTotal.toLocaleString('en-IN')}`;
-
-                // Trigger print dialog
-                window.print();
-            } catch (err) {
-                console.error('PDF Generation error:', err);
-                window.print();
-            }
+    function fillPrintedQuote() {
+        setText('pdf-quote-id', 'BSY-' + new Date().getFullYear() + '-' + Math.floor(1000 + Math.random() * 9000));
+        setText('pdf-date', new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }));
+        [['name', 'Valued Client'], ['phone', '--'], ['email', '--'], ['city', '--']].forEach(([field, blank]) => {
+            setText(`pdf-client-${field}`, document.getElementById(`form-${field}`).value.trim() || blank);
         });
+
+        const estimate = calculateEstimate(activeCalcSurface);
+        const { room, floor, wall } = estimate;
+        const both = floor && wall;
+        const { width, length, height } = room.size;
+        setText('pdf-target', both ? 'Floor & Wall Tiling (Both Surfaces)' : (wall ? 'Wall Cladding & Tiles' : 'Flooring Tiles & Planks'));
+        setText('pdf-room-dims', `${width} ft × ${length} ft (Height: ${height} ft) · ${roomSizeSource()}`);
+        const boxText = [...new Set([floor, wall].filter(Boolean).map(part => part.box.key))].join(' + ');
+        const allowance = `Format: ${boxText} (${estimate.wastageText} Allowance)`;
+        if (both) {
+            setText('pdf-net-sqft', `Floor: ${floor.net} sq.ft | Wall: ${wall.net} sq.ft (Total: ${estimate.netSqft} sq.ft)`);
+            setText('pdf-pattern-name', `Floor: ${layoutName('floor')} · Wall: ${layoutName('wall')} · ${allowance}`);
+        } else {
+            setText('pdf-net-sqft', floor ? `${floor.net} sq.ft (Floor Area)` : `${wall.net} sq.ft (Net Wall Cladding)`);
+            setText('pdf-pattern-name', `${layoutName(floor ? 'floor' : 'wall')} · ${allowance}`);
+        }
+
+        document.getElementById('pdf-rendered-img').src = canvas.toDataURL('image/jpeg', 0.92);
+        document.getElementById('pdf-visual-grid').classList.toggle('dual-tiles', !!both);
+        ['floor', 'wall'].forEach(surface => {
+            const part = estimate[surface];
+            const swatch = document.getElementById(`pdf-${surface}-swatch-box`);
+            swatch.style.display = part ? 'block' : 'none';
+            if (!part) return;
+            swatch.querySelector('.pdf-box-label').textContent = quoteTileLabel(surface);
+            swatch.querySelector('img').src = part.tile.img;
+            swatch.querySelector('h3').textContent = `${part.tile.brand} - ${part.tile.name}`;
+            swatch.querySelector('p').textContent = `${part.tile.specs} · Layout: ${layoutName(surface)}`;
+            swatch.querySelector('.pdf-tile-price').textContent = `₹${part.tile.price} / sq.ft`;
+        });
+
+        const rows = [];
+        ['floor', 'wall'].forEach(surface => {
+            const part = estimate[surface];
+            if (!part) return;
+            rows.push([`<strong>${surface === 'wall' ? 'Wall' : 'Floor'} Tile: ${part.tile.brand} - ${part.tile.name}</strong>`, `${part.tile.specs} · ${layoutName(surface)}`,
+                `${+(part.boxes * part.box.sqftPerBox).toFixed(1)} sq.ft (${part.boxes} Boxes / ${part.tiles} Tiles)`, `₹${part.tile.price} / sq.ft`, part.cost]);
+        });
+        rows.push(['Tile Thinset Adhesive (20kg Bags)', 'High Bond Polymer Modified', `${estimate.adhesiveBags} Bags`, '₹450 / Bag', estimate.adhesiveCost]);
+        rows.push(['Epoxy / Polymer Grout (kg)', 'Matching Joint Filler', `${estimate.groutKg.toFixed(1)} kg`, '₹120 / kg', estimate.groutCost]);
+        if (estimate.skirtingPcs > 0) {
+            rows.push(['MDF Baseboard Skirting Strips', '2.4m Moisture Resistant (Bullnose)', `${estimate.skirtingPcs} Strips (${estimate.skirtingFt} lin.ft)`, '₹650 / Strip', estimate.skirtingCost]);
+        }
+        document.querySelector('.pdf-bom-table tbody').innerHTML = rows.map(([item, spec, quantity, rate, cost], i) => `
+            <tr>
+                <td>${i + 1}</td><td>${item}</td><td>${spec}</td><td>${quantity}</td><td>${rate}</td>
+                <td style="text-align:right;">${rupees(cost)}</td>
+            </tr>`).join('');
+
+        setText('pdf-subtotal', rupees(estimate.subtotal));
+        setText('pdf-gst', rupees(estimate.gst));
+        setText('pdf-shipping', rupees(estimate.shipping));
+        setText('pdf-grand-total', rupees(estimate.total));
     }
 
-    function updateCoveragePanel() {
-        if (typeof updateCostCalculator === 'function') {
-            updateCostCalculator();
-        }
-    }
+    const quoteTileLabel = (surface) =>
+        `${surface === 'wall' ? 'WALL' : 'FLOOR'} TILE ${tileOn(surface) ? 'MATERIAL' : '(EXAMPLE, NONE CHOSEN YET)'}`;
 
     function renderQuoteMaterialsContainer() {
-        const container = document.getElementById('quote-materials-container');
-        if (!container) return;
-
-        const floorTileObj = (TILE_CATALOG.find(t => t.id === visualizerState.activeFloorTileId) || activeFloorTile || materialsData[0]) || { brand: 'Studio', name: 'Premium Floor Tile', specs: '600x600 mm', price: 75, img: 'assets/sample_tile_1.png' };
-        const wallTileObj = (TILE_CATALOG.find(t => t.id === visualizerState.activeWallTileId) || activeWallTile || materialsData[1] || materialsData[0]) || { brand: 'Studio', name: 'Premium Wall Marble', specs: '300x600 mm', price: 95, img: 'assets/sample_tile_1.png' };
-
-        let html = '';
-        if (activeCalcSurface === 'both') {
-            html += `
+        document.getElementById('quote-materials-container').innerHTML = quotedSurfaces(activeCalcSurface).map(surface => {
+            const tile = quoteTile(surface);
+            return `
             <div class="selected-material-card-large">
-                <img src="${floorTileObj.img}" alt="${floorTileObj.name}">
+                <img src="${tile.img}" alt="${tile.name}">
                 <div>
-                    <span style="font-size:10px; font-weight:700; color:var(--primary); text-transform:uppercase;">FLOOR TILE MATERIAL</span>
-                    <h3 style="font-size:15px; font-weight:700; margin:2px 0;">${floorTileObj.brand} - ${floorTileObj.name}</h3>
-                    <p style="font-size:12px; color:var(--text-muted); margin: 2px 0 4px;">${floorTileObj.specs} | Layout: ${currentFloorLayoutName()}</p>
-                    <span style="font-size:14px; font-weight:700; color: var(--primary);">₹${floorTileObj.price} / sq.ft</span>
-                </div>
-            </div>
-            <div class="selected-material-card-large">
-                <img src="${wallTileObj.img}" alt="${wallTileObj.name}">
-                <div>
-                    <span style="font-size:10px; font-weight:700; color:var(--primary); text-transform:uppercase;">WALL TILE MATERIAL</span>
-                    <h3 style="font-size:15px; font-weight:700; margin:2px 0;">${wallTileObj.brand} - ${wallTileObj.name}</h3>
-                    <p style="font-size:12px; color:var(--text-muted); margin: 2px 0 4px;">${wallTileObj.specs} | Layout: ${(PATTERN_LABELS[visualizerState.wallPattern] || 'Grid')}</p>
-                    <span style="font-size:14px; font-weight:700; color: var(--primary);">₹${wallTileObj.price} / sq.ft</span>
+                    <span style="font-size:10px; font-weight:700; color:var(--primary); text-transform:uppercase;">${quoteTileLabel(surface)}</span>
+                    <h3 style="font-size:15px; font-weight:700; margin:2px 0;">${tile.brand} - ${tile.name}</h3>
+                    <p style="font-size:12px; color:var(--text-muted); margin: 2px 0 4px;">${tile.specs} | Layout: ${layoutName(surface)}</p>
+                    <span style="font-size:14px; font-weight:700; color: var(--primary);">₹${tile.price} / sq.ft</span>
                 </div>
             </div>`;
-        } else if (activeCalcSurface === 'wall') {
-            html += `
-            <div class="selected-material-card-large">
-                <img src="${wallTileObj.img}" alt="${wallTileObj.name}">
-                <div>
-                    <span style="font-size:10px; font-weight:700; color:var(--primary); text-transform:uppercase;">WALL TILE MATERIAL</span>
-                    <h3 style="font-size:15px; font-weight:700; margin:2px 0;">${wallTileObj.brand} - ${wallTileObj.name}</h3>
-                    <p style="font-size:12px; color:var(--text-muted); margin: 2px 0 4px;">${wallTileObj.specs} | Layout: ${(PATTERN_LABELS[visualizerState.wallPattern] || 'Grid')}</p>
-                    <span style="font-size:14px; font-weight:700; color: var(--primary);">₹${wallTileObj.price} / sq.ft</span>
-                </div>
-            </div>`;
-        } else {
-            html += `
-            <div class="selected-material-card-large">
-                <img src="${floorTileObj.img}" alt="${floorTileObj.name}">
-                <div>
-                    <span style="font-size:10px; font-weight:700; color:var(--primary); text-transform:uppercase;">FLOOR TILE MATERIAL</span>
-                    <h3 style="font-size:15px; font-weight:700; margin:2px 0;">${floorTileObj.brand} - ${floorTileObj.name}</h3>
-                    <p style="font-size:12px; color:var(--text-muted); margin: 2px 0 4px;">${floorTileObj.specs} | Layout: ${currentFloorLayoutName()}</p>
-                    <span style="font-size:14px; font-weight:700; color: var(--primary);">₹${floorTileObj.price} / sq.ft</span>
-                </div>
-            </div>`;
-        }
-        container.innerHTML = html;
+        }).join('');
     }
 
     function updateCostEstimator() {
-        const viz = getVisualizedSurfacesState();
         if (!userManuallySelectedCalcSurface) {
-            setCalcSurface(viz.mode);
+            setCalcSurface(tiledSurfaces());
         } else {
             renderQuoteMaterialsContainer();
             updateCostCalculator();
@@ -3567,16 +3194,39 @@ document.addEventListener('DOMContentLoaded', () => {
                     document.head.appendChild(style);
                 }
                 
-                setTimeout(() => {
-                    submitBtn.disabled = false;
-                    submitBtn.innerHTML = originalText;
-                    
-                    const refId = `REF-VR-2026-${Math.floor(1000 + Math.random() * 9000)}`;
-                    document.getElementById('ref-id-display').textContent = refId;
-                    
+                const payload = {
+                    name: document.getElementById('form-name')?.value?.trim() || '',
+                    phone: document.getElementById('form-phone')?.value?.trim() || '',
+                    email: document.getElementById('form-email')?.value?.trim() || '',
+                    city: document.getElementById('form-city')?.value?.trim() || '',
+                    surface_mode: activeCalcSurface || 'floor',
+                    floor_tile: activeFloorTile ? `${activeFloorTile.brand} - ${activeFloorTile.name}` : '',
+                    wall_tile: activeWallTile ? `${activeWallTile.brand} - ${activeWallTile.name}` : '',
+                    room_size: roomSizeSummary(),
+                    net_sqft: currentEstimate.netSqft,
+                    total_boxes: currentEstimate.boxes,
+                    adhesive_bags: currentEstimate.adhesiveBags,
+                    estimated_total_inr: currentEstimate.total,
+                };
+
+                callServer('/api/leads', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload),
+                })
+                .then((data) => {
+                    document.getElementById('ref-id-display').textContent = data.ref_id;
                     leadForm.reset();
                     showScreen('screen-success');
-                }, 1500);
+                })
+                .catch((err) => {
+                    console.error('Lead submission error:', err);
+                    alert(explain(err, 'Could not submit quote request. Please check your connection and try again.'));
+                })
+                .finally(() => {
+                    submitBtn.disabled = false;
+                    submitBtn.innerHTML = originalText;
+                });
             }
         });
     }
@@ -3634,7 +3284,13 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     });
 
+    let lastViewport = { width: window.innerWidth, height: window.innerHeight };
     window.addEventListener('resize', () => {
+        // Phone browsers also fire this when their address bar slides in or out.
+        // Redrawing then would make the photo jump while scrolling.
+        const { innerWidth: width, innerHeight: height } = window;
+        if (width === lastViewport.width && Math.abs(height - lastViewport.height) < 150) return;
+        lastViewport = { width, height };
         if (currentScreen === 'screen-workspace') {
             resizeCanvasToFit();
             renderVisualizer();
@@ -3644,5 +3300,21 @@ document.addEventListener('DOMContentLoaded', () => {
     // Initializations
     initDynamicUI();
     renderCuratedStylePacks();
+
+    // Support deep-linking from buildsy.in product pages (?tile=<id>&surface=floor|wall)
+    const urlParams = new URLSearchParams(window.location.search);
+    const paramSurface = urlParams.get('surface');
+    if (paramSurface === 'wall' || paramSurface === 'floor') {
+        setActiveSurface(paramSurface);
+    }
+    const paramTileId = urlParams.get('tile');
+    if (paramTileId) {
+        const matchedTile = materialsData.find(t => t.id === paramTileId);
+        if (matchedTile) {
+            selectTile(matchedTile);
+            showScreen('screen-workspace');
+        }
+    }
+
     loadRoom(roomsData[0]);
 });

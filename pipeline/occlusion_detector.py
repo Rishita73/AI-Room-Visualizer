@@ -8,66 +8,7 @@ Features:
 import cv2
 import numpy as np
 
-# Primary structural & major furniture entities that are strictly preserved on top of tiles:
-PROTECTED_STRUCTURAL_IDS = {
-    5,   # ceiling
-    7,   # bed
-    8,   # windowpane
-    9,   # window
-    10,  # cabinet / wardrobe / credenza
-    14,  # door
-    15,  # table
-    17,  # plant
-    18,  # curtain
-    19,  # chair
-    22,  # painting / art / poster / picture frame
-    23,  # sofa / couch
-    24,  # shelf
-    27,  # mirror
-    30,  # armchair
-    31,  # seat / bench
-    33,  # desk
-    35,  # wardrobe / closet
-    36,  # lamp (floor lamp, desk lamp)
-    37,  # bathtub
-    39,  # cushion
-    44,  # chest of drawers
-    47,  # sink / washbasin
-    50,  # refrigerator
-    57,  # pillow / headboard
-    58,  # screen door / shower door
-    62,  # bookcase
-    64,  # coffee table
-    65,  # toilet
-    70,  # countertop
-    75,  # swivel chair
-    80,  # bus (retained for backward compatibility)
-    41,  # box / storage crate / trunk
-    81,  # towel
-    89,  # television / screen
-    110, # lamp alias
-    115, # bag / handbag / backpack
-    119, # pendant lamp / chandelier
-    125, # flowerpot / potted plant
-    128, # refrigerator alias
-    130, # screen
-    132, # vase / pitcher
-    135, # vase
-    141, # crt screen
-    92,  # apparel / clothing / hanging clothes / coats / jackets
-    100, # poster / bulletin board / wall picture
-    111, # bulletin board / board
-    127, # whiteboard / blackboard / signboard
-    138, # footwear / shoes
-    142, # shoe / footwear
-}
-
-STRICT_OBSTACLE_IDS = PROTECTED_STRUCTURAL_IDS.union({
-    5,   # ceiling
-})
-
-# Loose small non-structural clutter classes that may be suppressed on floor/table surfaces
-LOOSE_CLUTTER_IDS = {108, 131, 137, 146}
+from .labels import OBJECTS, SEATING, SOLID_FURNITURE
 
 class OcclusionDetector:
     def __init__(self):
@@ -78,13 +19,12 @@ class OcclusionDetector:
         Builds a high-precision binary obstacle mask isolating ALL major furniture and structural objects
         (Sofas, Armchairs, Chairs, Beds, Tables, Cabinets, Paintings, Doors, Windows, Ceilings, Boxes, Bags).
         Seals seat cushions and internal frames so tiles never bleed into seating.
-        Suppresses only small loose clutter items (loose clothes, small boxes, wires, trash).
         """
         if H is None or W is None:
             H, W = seg_map.shape[:2]
 
         # 1. Base semantic obstacle mask using protected structural and furniture classes + ceiling
-        base_obstacles = np.isin(seg_map, list(STRICT_OBSTACLE_IDS)).astype(np.uint8) * 255
+        base_obstacles = np.isin(seg_map, OBJECTS).astype(np.uint8) * 255
 
         # Wall (ID 0) Topological Ground-Exclusion Analysis:
         # True physical walls originate in the upper room (y < H * 0.40) and extend down to baseboards.
@@ -104,8 +44,7 @@ class OcclusionDetector:
         obstacle_mask = base_obstacles | (true_wall_mask.astype(np.uint8) * 255)
 
         # 2. Structural Component Closure on Seating (Sofas, Armchairs, Chairs, Beds, Cushions)
-        seating_ids = [7, 19, 23, 30, 31, 39, 52, 57, 75]
-        seating_raw = np.isin(seg_map, seating_ids).astype(np.uint8) * 255
+        seating_raw = np.isin(seg_map, SEATING).astype(np.uint8) * 255
 
         num_labels, labels, stats, _ = cv2.connectedComponentsWithStats(seating_raw, connectivity=8)
         for lbl in range(1, num_labels):
@@ -122,8 +61,7 @@ class OcclusionDetector:
                 obstacle_mask[closed_comp > 0] = 255
 
         # 3. Tables, Desks, Countertops, Cabinets, Sinks & Consoles Component Closure
-        table_ids = [10, 15, 24, 33, 35, 37, 44, 47, 50, 58, 62, 64, 65, 70, 89, 128]
-        table_raw = np.isin(seg_map, table_ids).astype(np.uint8) * 255
+        table_raw = np.isin(seg_map, SOLID_FURNITURE).astype(np.uint8) * 255
         num_t, labels_t, stats_t, _ = cv2.connectedComponentsWithStats(table_raw, connectivity=8)
         for lbl in range(1, num_t):
             x, y, w, h, area = stats_t[lbl]
@@ -145,62 +83,6 @@ class OcclusionDetector:
 
         return obstacle_mask
 
-    def suppress_and_blur_clutter(self, image_bgr, seg_map, floor_mask=None, wall_mask=None):
-        """
-        Suppresses and smoothly blurs small, loose, non-structural clutter items
-        (loose clothes, shoes, wires, small boxes, toys, trash, scattered debris)
-        on the floor and wall surfaces while NEVER blurring sofas, armchairs, chairs, or furniture.
-        """
-        H, W = image_bgr.shape[:2]
-
-        # Target loose clutter classes
-        clutter_raw = np.isin(seg_map, list(LOOSE_CLUTTER_IDS)).astype(np.uint8) * 255
-
-        # Find isolated loose cushions/pillows not attached to seating
-        loose_cushions = np.isin(seg_map, [39, 52]).astype(np.uint8) * 255
-        seating_bodies = np.isin(seg_map, [7, 19, 23, 30, 31, 57, 75]).astype(np.uint8) * 255
-        seating_dil = cv2.dilate(seating_bodies, np.ones((15, 15), np.uint8))
-        # Cushions not touching any sofa/armchair/chair are loose clutter on floor
-        isolated_cushions = (loose_cushions > 0) & (seating_dil == 0)
-        clutter_raw[isolated_cushions] = 255
-
-        # Do NOT include any major furniture in clutter
-        furniture_mask = np.isin(seg_map, list(PROTECTED_STRUCTURAL_IDS)).astype(np.uint8) * 255
-        clutter_raw[furniture_mask > 0] = 0
-
-        active_zone = np.zeros((H, W), dtype=bool)
-        if floor_mask is not None:
-            active_zone |= (floor_mask > 0)
-        if wall_mask is not None:
-            active_zone |= (wall_mask > 0)
-
-        clutter_mask = clutter_raw.copy()
-
-        if np.any(active_zone):
-            active_dil = cv2.dilate(active_zone.astype(np.uint8) * 255, np.ones((11, 11), np.uint8)) > 0
-            clutter_mask[~active_dil] = 0
-
-        if not np.any(clutter_mask > 0):
-            return image_bgr.copy(), clutter_mask
-
-        # Dilate clutter mask for smooth seamless blending
-        clutter_dil = cv2.dilate(clutter_mask, np.ones((9, 9), np.uint8))
-        k_blur = max(25, int(W * 0.035) | 1)
-        blurred_bg = cv2.GaussianBlur(image_bgr, (k_blur, k_blur), 0)
-        
-        alpha_clutter = cv2.GaussianBlur((clutter_dil > 0).astype(np.float32), (9, 9), 0)[:, :, None]
-        cleaned_image = (blurred_bg.astype(np.float32) * alpha_clutter + image_bgr.astype(np.float32) * (1.0 - alpha_clutter)).astype(np.uint8)
-
-        # Inpaint solid cores to eliminate dark shadows/ghosting
-        core_clutter = (clutter_mask > 0).astype(np.uint8)
-        if np.any(core_clutter > 0):
-            try:
-                cleaned_image = cv2.inpaint(cleaned_image, core_clutter, 5, cv2.INPAINT_TELEA)
-            except Exception:
-                pass
-
-        return cleaned_image, clutter_mask
-
     def extract_foreground_matte(self, image_bgr, obstacle_mask, floor_mask=None, wall_mask=None, seg_map=None):
         """
         Generates a sub-pixel edge-guided alpha matte for foreground objects.
@@ -221,7 +103,7 @@ class OcclusionDetector:
         active_dilated = cv2.dilate(active_surface.astype(np.uint8) * 255, np.ones((15, 15), np.uint8)) > 0
         
         if seg_map is not None:
-            fg_entities = np.isin(seg_map, list(PROTECTED_STRUCTURAL_IDS)).astype(np.uint8) * 255
+            fg_entities = np.isin(seg_map, OBJECTS).astype(np.uint8) * 255
         else:
             fg_entities = obstacle_mask
 

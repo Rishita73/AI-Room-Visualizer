@@ -1,5 +1,9 @@
 @echo off
 title VisionRoom AI - Premium Web Visualizer
+
+REM "run.bat dev" also shows the developer tools (screens dock and pipeline inspector)
+if /i "%~1"=="dev" set DEV_TOOLS=1
+
 cls
 echo ===================================================
 echo     VisionRoom AI Premium Web Interface (FastAPI)
@@ -24,7 +28,7 @@ call venv\Scripts\activate
 
 REM 3. Check and install dependencies
 echo Checking dependencies.
-python -c "import torch, transformers, cv2, PIL, numpy, fastapi, uvicorn" >nul 2>&1
+python -c "import torch, transformers, cv2, PIL, numpy, sklearn, fastapi, uvicorn, multipart, gdown" >nul 2>&1
 if errorlevel 1 (
     echo.
     echo [INFO] Installing required libraries. This may take a few minutes.

@@ -5,46 +5,8 @@ Stage: 3D Multi-Plane Wall Detection, Occlusion Shielding, Perspective Warping &
 import cv2
 import numpy as np
 from pipeline.compositor import apply_pbr_finish
-
-# Structural & major furniture objects that must NOT be tiled over on walls
-WALL_OCCLUDER_IDS = {
-    3,   # floor
-    5,   # ceiling
-    7,   # bed
-    8,   # windowpane
-    9,   # window
-    10,  # cabinet / credenza / wardrobe
-    14,  # door
-    15,  # table / desk
-    18,  # curtain
-    19,  # chair
-    22,  # painting / art / picture frame / poster
-    23,  # sofa / couch
-    24,  # shelf / bookcase
-    27,  # mirror
-    30,  # armchair
-    31,  # seat / bench
-    44,  # chest of drawers
-    49,  # countertop
-    50,  # desk
-    57,  # headboard
-    64,  # coffee table
-    65,  # sink / washbasin
-    69,  # bookcase
-    75,  # swivel chair
-    80,  # bathtub
-    35,  # television / screen
-    41,  # box / storage crate / trunk
-    89,  # television / screen
-    92,  # apparel / clothing / hanging clothes / coats / jackets
-    100, # poster / bulletin board / wall picture
-    111, # bulletin board / board
-    115, # bag / handbag / backpack
-    127, # whiteboard / blackboard / signboard
-    128, # refrigerator
-    138, # footwear / shoes
-    142, # shoe / footwear
-}
+from pipeline.labels import FLOOR, OBJECTS, WALL
+from pipeline.tile_renderer import RoomPlanes
 
 class WallEngine:
     def __init__(self):
@@ -59,13 +21,12 @@ class WallEngine:
         """
         H, W = seg_map.shape[:2]
 
-        # Raw wall class (ADE20K ID 0 = wall)
-        wall_raw = (seg_map == 0).astype(np.uint8) * 255
+        wall_raw = (seg_map == WALL).astype(np.uint8) * 255
         if not np.any(wall_raw > 0):
             return np.zeros((H, W), dtype=bool)
 
         # Build strict wall occluder mask with protected structural objects only
-        occluders = np.isin(seg_map, list(WALL_OCCLUDER_IDS)).astype(np.uint8) * 255
+        occluders = np.isin(seg_map, OBJECTS + [FLOOR]).astype(np.uint8) * 255
 
         # Preserve wall-mounted objects (whiteboard, hung bags/hangers, switchboards)
         if image_bgr is not None:
@@ -282,27 +243,16 @@ class WallEngine:
 
         return planes
 
-    def warp_wall_material(self, room_bgr, tile_surface, dest_quad, mask_bool, shadow_strength=0.55, finish="satin", fg_alpha=None, luminance_map=None, contact_shadow_map=None, contact_footprint=None):
+    def apply_wall_material(self, room_bgr, material, mask_bool, shadow_strength=0.55, finish="satin", fg_alpha=None, luminance_map=None):
         """
-        Applies photorealistic perspective homography warping and illumination preservation to walls.
+        Lights a wall material (already drawn in the room's perspective) like the original wall.
         Respects foreground object occlusion so decor/doors/windows remain on top.
         """
         H, W = room_bgr.shape[:2]
-        ph, pw = tile_surface.shape[:2]
-
         if not np.any(mask_bool):
             return room_bgr
 
-        # 1. Perspective Homography
-        src_pts = np.array([[0, 0], [pw - 1, 0], [pw - 1, ph - 1], [0, ph - 1]], dtype=np.float32)
-        dst_pts = np.array(dest_quad, dtype=np.float32)
-        if len(dst_pts) != 4 or cv2.contourArea(dst_pts) < 150.0:
-            return room_bgr
-        try:
-            M = cv2.getPerspectiveTransform(src_pts, dst_pts)
-            warped = cv2.warpPerspective(tile_surface, M, (W, H), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT)
-        except Exception:
-            return room_bgr
+        warped = material
 
         # 2. Lighting & Shadow Modulation
         if luminance_map is not None:
@@ -310,14 +260,6 @@ class WallEngine:
             eff_gamma = 1.08 * (0.20 + 1.45 * s_str)
             gain = np.clip(luminance_map[..., None], 0.04, 1.0) ** eff_gamma
             material_lit = warped.astype(np.float32) * gain
-
-            # Contact shadows for wall-mounted objects (clothes, whiteboard, etc.)
-            if contact_shadow_map is not None and contact_footprint is not None and np.any(contact_footprint > 0.01):
-                fp = contact_footprint[..., None]
-                c_base = 0.20 + 0.80 * np.clip(contact_shadow_map[..., None], 0.0, 1.0)
-                c_mod = c_base ** eff_gamma
-                contact_target = warped.astype(np.float32) * c_mod
-                material_lit = np.where(fp > 0.05, np.minimum(material_lit, contact_target), material_lit)
         else:
             gray = cv2.cvtColor(room_bgr, cv2.COLOR_BGR2GRAY).astype(np.float32)
             blur_k = int(W * 0.06) | 1
@@ -363,121 +305,10 @@ class WallEngine:
 
         return np.clip(composite, 0, 255).astype(np.uint8)
 
-    def estimate_room_metrics(self, floor_quad, wall_mask, W, H, ppm=200.0, floor_mask=None, seg_map=None):
-        """
-        Contractor-Grade Bill of Quantities (BOQ) & Architectural Material Estimator:
-        - Exact gross and net floor area (accounting for furniture cutouts)
-        - Exact gross and net wall area (accounting for door and window openings)
-        - Perimeter and skirting board length
-        - Multi-format tile packaging schedules (600x600, 300x600, 600x1200, 200x1200)
-        - Industry-standard cutting wastage factors (10% standard, 15% diagonal)
-        - Linear joint lengths, grout powder requirement (kg), and adhesive mortar bags
-        """
-        if floor_quad is None or len(floor_quad) != 4:
-            return {}
-
-        pts = np.array(floor_quad, dtype=np.float32)
-        px_area = 0.5 * np.abs(np.dot(pts[:, 0], np.roll(pts[:, 1], 1)) - np.dot(pts[:, 1], np.roll(pts[:, 0], 1)))
-        
-        ppm_val = max(10.0, float(ppm))
-        gross_floor_m2 = max(1.0, float(px_area / (ppm_val * ppm_val)))
-        
-        if floor_mask is not None and np.any(floor_mask > 0):
-            floor_px = int(np.count_nonzero(floor_mask))
-            net_floor_m2 = max(0.5, float(floor_px / (ppm_val * ppm_val)))
-        else:
-            net_floor_m2 = gross_floor_m2
-
-        perimeter_m = float(cv2.arcLength(pts, True) / ppm_val)
-        
-        wall_px_count = int(np.count_nonzero(wall_mask)) if wall_mask is not None else 0
-        net_wall_m2 = float(wall_px_count / (ppm_val * ppm_val)) if wall_px_count > 0 else (perimeter_m * 2.8 * 0.6)
-        gross_wall_m2 = max(net_wall_m2 * 1.15, perimeter_m * 2.8)
-        openings_wall_m2 = max(0.0, gross_wall_m2 - net_wall_m2)
-
-        door_deduction = 1.0 if openings_wall_m2 > 1.5 else 0.0
-        skirting_linear_m = max(1.0, perimeter_m - door_deduction)
-
-        # Standard 600x600 Packaging
-        std_tile_area = 0.36 # 0.6m x 0.6m
-        box_coverage = 1.44  # 4 tiles per box
-
-        floor_sqft = net_floor_m2 * 10.7639
-        wall_sqft = net_wall_m2 * 10.7639
-        gross_floor_sqft = gross_floor_m2 * 10.7639
-        gross_wall_sqft = gross_wall_m2 * 10.7639
-
-        wastage_standard = 0.10
-        wastage_diagonal = 0.15
-
-        floor_tiles_std = int(np.ceil((net_floor_m2 * (1.0 + wastage_standard)) / std_tile_area))
-        floor_boxes_std = int(np.ceil((net_floor_m2 * (1.0 + wastage_standard)) / box_coverage))
-        floor_boxes_diag = int(np.ceil((net_floor_m2 * (1.0 + wastage_diagonal)) / box_coverage))
-
-        wall_tiles_std = int(np.ceil((net_wall_m2 * (1.0 + wastage_standard)) / std_tile_area))
-        wall_boxes_std = int(np.ceil((net_wall_m2 * (1.0 + wastage_standard)) / box_coverage))
-
-        floor_grout_kg = round(float(net_floor_m2 * 0.12), 1)
-        wall_grout_kg = round(float(net_wall_m2 * 0.15), 1)
-
-        floor_adhesive_bags = int(np.ceil(net_floor_m2 / 3.5))
-        wall_adhesive_bags = int(np.ceil(net_wall_m2 / 3.5))
-
-        return {
-            "floor_area_m2": round(net_floor_m2, 2),
-            "floor_area_sqft": round(floor_sqft, 1),
-            "gross_floor_m2": round(gross_floor_m2, 2),
-            "gross_floor_sqft": round(gross_floor_sqft, 1),
-            "wall_area_m2": round(net_wall_m2, 2),
-            "wall_area_sqft": round(wall_sqft, 1),
-            "gross_wall_m2": round(gross_wall_m2, 2),
-            "gross_wall_sqft": round(gross_wall_sqft, 1),
-            "perimeter_m": round(perimeter_m, 2),
-            "perimeter_ft": round(perimeter_m * 3.28084, 1),
-            "skirting_linear_m": round(skirting_linear_m, 2),
-            "skirting_linear_ft": round(skirting_linear_m * 3.28084, 1),
-            "floor_boxes_needed": floor_boxes_std,
-            "floor_boxes_diagonal": floor_boxes_diag,
-            "floor_tiles_count": floor_tiles_std,
-            "wall_boxes_needed": wall_boxes_std,
-            "wall_tiles_count": wall_tiles_std,
-            "recommended_wastage_pct": 10,
-            "diagonal_wastage_pct": 15,
-            "floor_grout_kg": floor_grout_kg,
-            "wall_grout_kg": wall_grout_kg,
-            "total_grout_kg": round(floor_grout_kg + wall_grout_kg, 1),
-            "floor_adhesive_bags": floor_adhesive_bags,
-            "wall_adhesive_bags": wall_adhesive_bags,
-            "total_adhesive_bags": floor_adhesive_bags + wall_adhesive_bags,
-            "packaging_formats": {
-                "600x600": {
-                    "label": "600 x 600 mm (24x24 in)",
-                    "tiles_per_box": 4,
-                    "coverage_sqft_box": 15.5,
-                    "floor_boxes": floor_boxes_std,
-                    "wall_boxes": wall_boxes_std,
-                },
-                "600x1200": {
-                    "label": "600 x 1200 mm (GVT Slab)",
-                    "tiles_per_box": 2,
-                    "coverage_sqft_box": 15.5,
-                    "floor_boxes": floor_boxes_std,
-                    "wall_boxes": wall_boxes_std,
-                },
-                "200x1200": {
-                    "label": "200 x 1200 mm (Wood Plank)",
-                    "tiles_per_box": 5,
-                    "coverage_sqft_box": 12.9,
-                    "floor_boxes": int(np.ceil((net_floor_m2 * 1.10) / 1.20)),
-                    "wall_boxes": int(np.ceil((net_wall_m2 * 1.10) / 1.20)),
-                }
-            }
-        }
-
-    def generate_skirting_strip(self, image_bgr, floor_mask, wall_mask, ppm=200.0, height_cm=10.0, material="mdf_dark_grey", luminance_map=None, seg_map=None, has_floor=True):
+    def generate_skirting_strip(self, image_bgr, floor_mask, wall_mask, geometry, height_cm=10.0, material="mdf_dark_grey", luminance_map=None, seg_map=None, has_floor=True):
         """
         Inserts a perspective-aligned skirting board (baseboard) along the floor-wall boundary contour.
-        - Height: 8-12 cm scaled via door reference (ppm) with perspective depth tapering
+        - Height: real centimetres at each point along the wall, from the measured room
         - Material: Matte dark grey MDF with top bullnose bevel highlight
         - Contact shadows: 1-2px soft-edged shadow directly above on wall side, and below on floor side.
         - Multiply-blends original room luminance so skirting reacts naturally to lighting.
@@ -488,9 +319,6 @@ class WallEngine:
         H, W = image_bgr.shape[:2]
         if floor_mask is None or not np.any(floor_mask > 0) or wall_mask is None or not np.any(wall_mask > 0):
             return image_bgr, np.zeros((H, W), dtype=bool)
-
-        ppm_val = float(ppm) if ppm and ppm > 1.0 else (W / 4.5)
-        strip_h = max(6, int(round((float(height_cm) / 100.0) * ppm_val)))
 
         fm_u8 = (floor_mask > 0).astype(np.uint8)
         wm_u8 = (wall_mask > 0).astype(np.uint8)
@@ -521,8 +349,10 @@ class WallEngine:
         k_smooth = max(7, (int(W * 0.015) | 1))
         y_fit = cv2.GaussianBlur(y_interp.reshape(-1, 1), (k_smooth, 1), 0).ravel()
 
-        y_min = float(np.min(y_fit))
-        y_max = float(np.max(y_fit))
+        # Pixels per metre at each spot along the bottom of the wall
+        _, down, _ = RoomPlanes(geometry).rays(span_cols, y_fit)
+        strip_h = geometry["f"] * np.maximum(down, 0.02) / geometry["h"] * (float(height_cm) / 100.0)
+        strip_h = np.clip(np.round(strip_h), 3, 0.12 * H).astype(int)
 
         # Build skirting polygon strip with perspective depth scaling
         skirting_mask = np.zeros((H, W), dtype=np.uint8)
@@ -532,12 +362,9 @@ class WallEngine:
             y_base = int(round(y_fit[idx_c]))
             if y_base < 0 or y_base >= H or c < 0 or c >= W:
                 continue
-            depth_scale = 0.70 + 0.30 * (float(y_base) - y_min) / max(1.0, y_max - y_min)
-            col_strip_h = max(5, int(round(strip_h * depth_scale)))
-
             # Sits at bottom of wall, rising up into the wall
             y_bot = y_base
-            y_top = max(0, y_bot - col_strip_h)
+            y_top = max(0, y_bot - strip_h[idx_c])
 
             skirting_mask[y_top:y_bot + 1, c] = 255
             bevel_mask[y_top:min(y_top + 2, y_bot), c] = 255
@@ -555,7 +382,7 @@ class WallEngine:
         # Structural protection shield (door, bed, box, clothes, window)
         structural_shield = None
         if seg_map is not None:
-            structural_shield = np.isin(seg_map, [7, 8, 9, 14, 22, 41, 92, 100, 111, 115, 127, 138, 142])
+            structural_shield = np.isin(seg_map, OBJECTS)
             skirting_mask[structural_shield] = 0
             bevel_mask[structural_shield] = 0
 

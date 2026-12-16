@@ -113,10 +113,10 @@ class VisualizerCompositor:
     def __init__(self):
         pass
 
-    def composite(self, room_bgr, warped_material, floor_mask, lighting_map=None, shadow_strength=0.55, finish="satin", ao_map=None, fg_alpha=None, specular_map=None, luminance_map=None, contact_shadow_map=None, contact_footprint=None):
+    def composite(self, room_bgr, warped_material, floor_mask, lighting_map=None, shadow_strength=0.55, finish="satin", fg_alpha=None, specular_map=None, luminance_map=None):
         """
         Blends the perspective-warped material into the room photograph with physically plausible lighting,
-        luminance modulation (0.4 + 0.6 * luminance_map), contact shadow recreation, natural specular reflections,
+        natural specular reflections,
         and strict foreground object occlusion shield.
         """
         H, W = room_bgr.shape[:2]
@@ -128,23 +128,9 @@ class VisualizerCompositor:
             gain = np.clip(luminance_map[..., None], 0.04, 1.0) ** eff_gamma
             material_lit = warped_material.astype(np.float32) * gain
 
-            # Object contact shadows (bed, boxes, footwear) - deepen contact points without brightening
-            if contact_shadow_map is not None and contact_footprint is not None and np.any(contact_footprint > 0.01):
-                fp = contact_footprint[..., None]
-                c_base = 0.20 + 0.80 * np.clip(contact_shadow_map[..., None], 0.0, 1.0)
-                c_mod = c_base ** eff_gamma
-                contact_target = warped_material.astype(np.float32) * c_mod
-                material_lit = np.where(fp > 0.05, np.minimum(material_lit, contact_target), material_lit)
-
-            if ao_map is not None:
-                material_lit = material_lit * ao_map[:, :, None]
-
             combined_lighting = luminance_map
         else:
             combined_lighting = lighting_map.copy() if lighting_map is not None else np.ones((H, W), dtype=np.float32)
-            if ao_map is not None:
-                combined_lighting = combined_lighting * ao_map
-
             effective_shadow = (1.0 - shadow_strength) + shadow_strength * combined_lighting
             material_lit = warped_material.astype(np.float32) * effective_shadow[:, :, None]
 

@@ -35,6 +35,12 @@
     --text-main: #f1f5f9;
     --text-muted: #94a3b8;
     --text-dark: #0f172a;
+
+    /* Coloured text and sunken areas, tuned for each theme so they stay readable */
+    --primary-text: #818cf8;
+    --badge-text: #a5b4fc;
+    --danger-text: #f87171;
+    --bg-inset: rgba(0, 0, 0, 0.25);
     
     --shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.15);
     --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.3);
@@ -51,8 +57,14 @@ body.light-theme {
     --border-color-hover: rgba(15, 23, 42, 0.15);
     
     --text-main: #0f172a;
-    --text-muted: #64748b;
+    --text-muted: #475569;
     --text-dark: #0f172a;
+
+    --accent: #0f766e;
+    --primary-text: #4f46e5;
+    --badge-text: #4338ca;
+    --danger-text: #b91c1c;
+    --bg-inset: rgba(15, 23, 42, 0.06);
     
     --shadow-sm: 0 2px 8px rgba(15, 23, 42, 0.05);
     --shadow-md: 0 8px 24px rgba(15, 23, 42, 0.08);
@@ -267,27 +279,6 @@ a {
     color: #ffffff;
 }
 
-.btn-outline-primary {
-    background: none;
-    border: 1.5px solid var(--primary);
-    color: var(--text-main);
-    border-radius: var(--border-radius-sm);
-    padding: 12px 24px;
-    font-size: 14px;
-    font-weight: 600;
-    cursor: pointer;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 8px;
-    transition: all var(--transition-fast);
-}
-
-.btn-outline-primary:hover {
-    background-color: var(--primary-light);
-    border-color: var(--primary);
-}
-
 .btn-secondary {
     background-color: transparent;
     border: 1px solid var(--border-color);
@@ -428,6 +419,7 @@ a {
     gap: 8px;
     font-size: 12px;
     font-weight: 600;
+    color: #ffffff; /* dark in both themes */
 }
 
 .pulse-dot {
@@ -511,7 +503,7 @@ a {
     display: grid;
     grid-template-columns: 1.6fr 1fr;
     gap: 32px;
-    align-items: stretch;
+    align-items: start;
 }
 
 .presets-dashboard-list {
@@ -538,6 +530,9 @@ a {
 }
 
 .upload-dashboard-card {
+    position: sticky; /* stays in view beside the long list of rooms */
+    top: 110px;
+    min-height: 360px;
     background: var(--bg-card);
     border: 2px dashed var(--border-color);
     border-radius: var(--border-radius-lg);
@@ -613,6 +608,8 @@ a {
 
 .viewport-header {
     display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
     justify-content: space-between;
     align-items: center;
     margin-bottom: 20px;
@@ -630,6 +627,7 @@ a {
 
 .viewport-actions {
     display: flex;
+    flex-wrap: wrap;
     gap: 8px;
 }
 
@@ -670,12 +668,20 @@ a {
     transition: transform var(--transition-smooth);
 }
 
-/* Canvas Viewport Outer Box */
+/* Canvas Viewport Outer Box. app.js sizes it to the photo's own shape. */
+.canvas-stage {
+    display: flex;
+    justify-content: center;
+    min-width: 0;
+}
+
 .canvas-outer-container {
     position: relative;
+    flex-shrink: 0;
+    max-width: 100%;
     border-radius: var(--border-radius-sm);
     overflow: hidden;
-    border: 1px solid var(--border-color);
+    box-shadow: 0 0 0 1px var(--border-color);
     background-color: #000;
     aspect-ratio: 4/3;
     width: 100%;
@@ -686,6 +692,12 @@ a {
     width: 100%;
     height: 100%;
 }
+
+/* Zoomed in (see applyZoom in app.js): the photo can be dragged, markers keep their size */
+.zoomed #canvas-container-design { cursor: grab; touch-action: none; }
+.zoomed #canvas-container-design:active { cursor: grabbing; }
+.zoomed .hotspot-pulse,
+.zoomed .split-slider-button { scale: calc(1 / var(--zoom)); }
 
 .canvas-inner-wrapper canvas {
     position: absolute;
@@ -716,7 +728,7 @@ a {
     transition: fill var(--transition-fast);
 }
 
-.outline-poly-path:hover, .outline-poly-path.hovered {
+.outline-poly-path:hover {
     fill: rgba(99, 102, 241, 0.15);
 }
 
@@ -784,6 +796,10 @@ a {
     width: 100%;
     height: 100%;
     overflow: hidden;
+    cursor: ew-resize;
+    touch-action: pan-y; /* sideways drags move the slider, vertical swipes still scroll */
+    user-select: none;
+    -webkit-user-select: none;
 }
 
 .slider-layer {
@@ -899,9 +915,65 @@ a {
     color: var(--text-muted);
 }
 
+/* Problems with the photo or the server */
+.workspace-notice {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 16px;
+    margin-top: 12px;
+    padding: 10px 14px;
+    border: 1px solid #f59e0b;
+    border-radius: 8px;
+    background: rgba(245, 158, 11, 0.12);
+    color: var(--text-main);
+    font-size: 13px;
+}
+.workspace-notice[hidden] { display: none; }
+.workspace-notice button {
+    min-height: 40px;
+    padding: 8px 16px;
+    border: none;
+    border-radius: 6px;
+    background: var(--primary);
+    color: #fff;
+    font: inherit;
+    font-weight: 600;
+    cursor: pointer;
+}
+.workspace-notice button[hidden] { display: none; }
+
+/* File pickers are invisible but can be reached with Tab; their button shows the focus ring */
+.file-input {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    opacity: 0;
+    pointer-events: none;
+}
+
+label:has(+ .file-input:focus-visible),
+.room-card:focus-visible,
+.split-slider-handle:focus-visible {
+    outline: 2px solid var(--primary);
+    outline-offset: 3px;
+}
+
+/* Developer tools stay hidden until app.js shows them */
+.dev-only[hidden] { display: none; }
+
+.panel-header-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 12px;
+}
+
 /* Viewport Bottom Toolbar */
 .viewport-toolbar {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 8px;
     margin-top: 16px;
@@ -922,6 +994,11 @@ a {
     align-items: center;
     gap: 6px;
     transition: all var(--transition-fast);
+}
+
+.toolbar-btn:disabled {
+    opacity: 0.4;
+    cursor: default;
 }
 
 .toolbar-btn:hover {
@@ -1041,41 +1118,6 @@ a {
 .panel-section-header p {
     font-size: 11px;
     color: var(--text-muted);
-}
-
-/* Target Selection Toggle (Floor vs Wall) */
-.visualizer-target-container {
-    display: flex;
-    background: rgba(255, 255, 255, 0.02);
-    border: 1px solid var(--border-color);
-    border-radius: 8px;
-    padding: 3px;
-    margin-bottom: 16px;
-    gap: 4px;
-}
-
-.target-btn {
-    flex: 1;
-    background: transparent;
-    border: none;
-    color: var(--text-muted);
-    padding: 8px 12px;
-    font-size: 12px;
-    font-weight: 600;
-    border-radius: 6px;
-    cursor: pointer;
-    transition: all 0.25s cubic-bezier(0.4, 0, 0.2, 1);
-}
-
-.target-btn:hover {
-    color: #fff;
-    background: rgba(255, 255, 255, 0.04);
-}
-
-.target-btn.active {
-    background: var(--accent-color, #6366f1);
-    color: #fff;
-    box-shadow: 0 4px 10px rgba(99, 102, 241, 0.2);
 }
 
 /* Filter Chips */
@@ -1288,27 +1330,49 @@ a {
     font-weight: 700;
 }
 
-/* Styled Range Input */
+/* Styled Range Input: the control is taller than its line, so it is easy to grab */
 .styled-slider {
+    --thumb: 14px;
     -webkit-appearance: none;
     appearance: none;
     width: 100%;
+    height: 20px;
+    margin: -8px 0;
+    background: transparent;
+    cursor: pointer;
+}
+
+.styled-slider::-webkit-slider-runnable-track {
     height: 4px;
     border-radius: 2px;
-    background: var(--border-color);
-    outline: none;
+    background: var(--border-color-hover);
+}
+
+.styled-slider::-moz-range-track {
+    height: 4px;
+    border-radius: 2px;
+    background: var(--border-color-hover);
 }
 
 .styled-slider::-webkit-slider-thumb {
     -webkit-appearance: none;
     appearance: none;
-    width: 14px;
-    height: 14px;
+    width: var(--thumb);
+    height: var(--thumb);
+    margin-top: calc((4px - var(--thumb)) / 2);
     border-radius: 50%;
     background: var(--primary);
-    cursor: pointer;
     box-shadow: 0 0 8px rgba(99, 102, 241, 0.5);
     transition: transform var(--transition-fast);
+}
+
+.styled-slider::-moz-range-thumb {
+    width: var(--thumb);
+    height: var(--thumb);
+    border: none;
+    border-radius: 50%;
+    background: var(--primary);
+    box-shadow: 0 0 8px rgba(99, 102, 241, 0.5);
 }
 
 .styled-slider::-webkit-slider-thumb:hover {
@@ -1326,29 +1390,10 @@ a {
 .grout-swatch {
     width: 24px;
     height: 24px;
+    border: 1px solid rgba(148, 163, 184, 0.4);
     border-radius: 50%;
     cursor: pointer;
     transition: all var(--transition-fast);
-}
-
-.swatch-white {
-    background-color: #ffffff;
-    border: 1px solid #cbd5e1;
-}
-
-.swatch-gray {
-    background-color: #94a3b8;
-    border: 1px solid #64748b;
-}
-
-.swatch-dark {
-    background-color: #1e293b;
-    border: 1px solid #0f172a;
-}
-
-.swatch-beige {
-    background-color: #e3d5ca;
-    border: 1px solid #d5bdaf;
 }
 
 .grout-swatch:hover {
@@ -1487,9 +1532,6 @@ a {
 
 .product-card-like:hover { transform: scale(1.15); }
 .product-card-like.liked { color: #f43f5e; background: rgba(255, 255, 255, 0.92); }
-
-.ai-coverage-rows .calc-row { font-size: 12px; }
-.ai-coverage-rows .calc-row span:last-child { color: var(--primary); font-weight: 700; }
 
 .pattern-btn {
     flex: 1;
@@ -1663,64 +1705,10 @@ a {
     margin-bottom: 16px;
 }
 
-.calculator-fields {
-    display: grid;
-    grid-template-columns: repeat(3, 1fr);
-    gap: 16px;
-    margin-bottom: 20px;
-    border-bottom: 1px solid var(--border-color);
-    padding-bottom: 16px;
-}
-
-.form-field {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-}
-
 .form-label {
     font-size: 11px;
     font-weight: 700;
     color: var(--text-muted);
-}
-
-.input-wrapper {
-    position: relative;
-    display: flex;
-    align-items: center;
-}
-
-.form-input-calc {
-    width: 100%;
-    background-color: rgba(255, 255, 255, 0.03);
-    border: 1px solid var(--border-color);
-    color: var(--text-main);
-    padding: 8px 24px 8px 12px;
-    border-radius: 6px;
-    font-family: var(--font-sans);
-    font-size: 13px;
-    font-weight: 600;
-    outline: none;
-}
-
-.form-input-calc:focus {
-    border-color: var(--primary);
-    background-color: rgba(255, 255, 255, 0.05);
-}
-
-.input-suffix {
-    position: absolute;
-    right: 10px;
-    font-size: 11px;
-    color: var(--text-muted);
-    font-weight: 600;
-}
-
-.calc-area-display {
-    font-size: 16px;
-    font-weight: 700;
-    color: var(--primary);
-    padding: 6px 0;
 }
 
 .calculator-rows {
@@ -1987,6 +1975,12 @@ a {
     .dashboard-grid {
         grid-template-columns: 1fr;
     }
+
+    .upload-dashboard-card {
+        position: static;
+        min-height: 0;
+        order: -1;
+    }
     
     .workspace-grid {
         grid-template-columns: 1fr;
@@ -1997,10 +1991,6 @@ a {
     }
     
     .quote-grid {
-        grid-template-columns: 1fr;
-    }
-    
-    .calculator-fields {
         grid-template-columns: 1fr;
     }
     
@@ -2016,11 +2006,6 @@ a {
     
     .success-buttons {
         flex-direction: column;
-    }
-    
-    .presenter-dock {
-        width: calc(100% - 32px);
-        justify-content: center;
     }
 }
 
@@ -2102,59 +2087,11 @@ a {
     letter-spacing: 0.3px;
 }
 
-/* ============================================================
-   AREA INFO PANEL
-   ============================================================ */
-.area-info-panel-wrapper {
-    background: rgba(15, 23, 42, 0.7);
-    border: 1px solid var(--border-color);
-    border-radius: 10px;
-    padding: 10px 14px;
-    margin-top: 10px;
-    font-size: 12px;
-}
-
-.area-info-header {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    font-size: 11px;
-    font-weight: 600;
-    color: var(--text-muted);
-    text-transform: uppercase;
-    letter-spacing: 0.5px;
-    margin-bottom: 8px;
-    padding-bottom: 6px;
-    border-bottom: 1px solid var(--border-color);
-}
-
-.area-row {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    margin-bottom: 2px;
-}
-
-.area-label {
-    color: var(--text-secondary);
-    font-size: 12px;
-}
-
-.area-value {
-    color: var(--primary);
-    font-weight: 700;
-    font-size: 13px;
-}
-
 .area-sub {
     font-size: 10.5px;
     color: var(--text-muted);
     line-height: 1.5;
     margin-bottom: 2px;
-}
-
-.area-obstacles {
-    color: rgba(251, 146, 60, 0.9);
 }
 
 /* ============================================================
@@ -2170,20 +2107,19 @@ a {
         margin: 10mm;
     }
 
-    body * {
-        visibility: hidden !important;
+    /* Only the quote: the rest of the page would add blank pages in the app's dark colour */
+    body {
+        display: block;
+        min-height: 0;
+        background: #ffffff !important;
     }
 
-    #printable-pdf-quote, #printable-pdf-quote * {
-        visibility: visible !important;
+    body > *:not(#printable-pdf-quote) {
+        display: none !important;
     }
 
     #printable-pdf-quote {
         display: block !important;
-        position: absolute !important;
-        left: 0 !important;
-        top: 0 !important;
-        width: 100% !important;
         padding: 10px 15px !important;
         background: #ffffff !important;
         color: #0f172a !important;
@@ -2302,7 +2238,7 @@ a {
     #pdf-rendered-img {
         width: 100%;
         height: 180px;
-        object-fit: cover;
+        object-fit: contain;
         border-radius: 4px;
         border: 1px solid #cbd5e1;
     }
@@ -2488,7 +2424,7 @@ a {
     padding: 2px 7px;
     border-radius: 4px;
     background: rgba(99, 102, 241, 0.2);
-    color: #a5b4fc;
+    color: var(--badge-text);
 }
 .style-card-desc {
     font-size: 0.75rem;
@@ -2512,12 +2448,6 @@ a {
     border-radius: 6px;
     font-size: 0.72rem;
     color: var(--text-main);
-}
-.style-swatch-dot {
-    width: 14px;
-    height: 14px;
-    border-radius: 3px;
-    border: 1px solid rgba(255,255,255,0.2);
 }
 .style-card-btn {
     width: 100%;
@@ -2573,6 +2503,56 @@ a {
     margin-top: 2px;
 }
 
+/* Room size, estimated from the photo or typed in by the customer */
+.room-size-card {
+    margin-bottom: 14px;
+    padding: 12px;
+    border: 1px solid var(--border-color);
+    border-radius: 8px;
+    background: rgba(99, 102, 241, 0.06);
+}
+.room-size-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 8px;
+}
+.room-size-head h4 { margin: 0; font-size: 0.85rem; color: var(--text-main); }
+.room-size-badge { font-size: 0.72rem; font-weight: 600; color: var(--primary); text-align: right; }
+.room-size-fields { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.room-size-fields label { font-size: 0.70rem; font-weight: 600; color: var(--text-muted); }
+.room-size-input {
+    display: block;
+    width: 100%;
+    box-sizing: border-box;
+    margin-top: 4px;
+    padding: 8px;
+    border: 1px solid var(--border-color);
+    border-radius: 6px;
+    background: var(--bg-card);
+    color: var(--text-main);
+    font: inherit;
+    font-size: 0.9rem;
+}
+.room-size-input:focus { outline: none; border-color: var(--primary); }
+.room-size-input.own { border-color: var(--primary); font-weight: 700; }
+.room-size-input.invalid { border-color: #ef4444; }
+.room-size-input:disabled { opacity: 0.5; }
+.room-size-note { margin: 8px 0 0; font-size: 0.72rem; line-height: 1.45; color: var(--text-muted); }
+.room-size-reset {
+    margin-top: 8px;
+    padding: 0;
+    border: none;
+    background: none;
+    color: var(--primary);
+    font: inherit;
+    font-size: 0.75rem;
+    font-weight: 600;
+    text-decoration: underline;
+    cursor: pointer;
+}
+
 .boq-format-selector {
     display: flex;
     gap: 6px;
@@ -2581,7 +2561,7 @@ a {
 .boq-format-btn {
     flex: 1;
     padding: 6px 4px;
-    background: rgba(0, 0, 0, 0.25);
+    background: var(--bg-inset);
     border: 1px solid var(--border-color);
     border-radius: 6px;
     color: var(--text-muted);
@@ -2617,7 +2597,7 @@ a {
     border-bottom: none;
     font-size: 0.88rem;
     font-weight: 700;
-    color: #818cf8;
+    color: var(--primary-text);
     padding-top: 10px;
 }
 
@@ -2625,11 +2605,285 @@ a {
     display: inline-block;
     padding: 2px 6px;
     background: rgba(99, 102, 241, 0.15);
-    color: #a5b4fc;
+    color: var(--badge-text);
     border-radius: 4px;
     font-size: 0.65rem;
     font-weight: 600;
     margin-top: 3px;
 }
 
+/* ============================================================
+   TABLETS, PHONES & TOUCH
+   Kept last so these rules win over the desktop ones above.
+   ============================================================ */
 
+/* Panel tabs drop their second word where space is tight */
+@media (max-width: 1100px) {
+    .label-extra { display: none; }
+}
+
+/* One column: the photo stays pinned on top while tiles scroll underneath */
+@media (max-width: 968px) {
+    :root { --page-pad: 24px; }
+
+    .main-container { padding: 24px var(--page-pad) 40px; }
+    .app-header { position: static; }
+    .header-container { gap: 16px; }
+    .nav-item, .btn-primary-sm-outline { white-space: nowrap; }
+    #header-cta-btn { display: none; } /* same as "Visualizer" in the navigation */
+
+    /* Demo and diagnostic tools are for larger screens; phones zoom with a pinch */
+    .presenter-dock,
+    #toolbar-debug-pipeline,
+    #toolbar-zoom-in,
+    #toolbar-zoom-out,
+    .toolbar-divider { display: none; }
+
+    .room-category-tabs { flex-wrap: wrap; }
+    .panel-card { height: auto; min-width: 0; }
+
+    #control-panel {
+        padding: 0;
+        background: none;
+        border: none;
+        border-radius: 0;
+        box-shadow: none;
+    }
+
+    .workspace-grid.collapsed #control-panel {
+        opacity: 1;
+        pointer-events: auto;
+        transform: none;
+    }
+
+    /* The page scrolls, not a small box inside it */
+    .panel-tab-content {
+        max-height: none;
+        overflow: visible;
+        padding-right: 0;
+    }
+
+    .canvas-stage {
+        position: sticky;
+        top: 0;
+        z-index: 15;
+        background-color: var(--bg-main);
+        box-shadow: 0 0 0 2px var(--bg-main); /* hides hairlines on screens with fractional pixels */
+        padding: 8px 0;
+    }
+
+    .panel-nav {
+        position: sticky;
+        top: 0;
+        z-index: 14;
+        background-color: var(--bg-main);
+        margin-bottom: 16px;
+    }
+
+    /* Chosen tile and quote button stay within reach */
+    .panel-footer-card {
+        position: sticky;
+        bottom: -1px; /* hides the hairline gap some screens leave at fractional zoom */
+        z-index: 16;
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        margin: 16px calc(-1 * var(--page-pad)) 0;
+        padding: 10px var(--page-pad) calc(10px + env(safe-area-inset-bottom, 0px));
+        background-color: var(--bg-main);
+    }
+
+    .footer-selected-material {
+        flex: 1;
+        min-width: 0;
+        margin-bottom: 0;
+        padding: 6px 10px 6px 6px;
+    }
+
+    .material-text { min-width: 0; }
+
+    .material-name {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+
+    .panel-cta-row { flex-shrink: 0; }
+    .panel-cta-row .btn-primary { white-space: nowrap; padding: 12px 16px; }
+
+    /* Opens the same screen as the quote button */
+    #workspace-cost-btn { display: none; }
+}
+
+@media (max-width: 968px) and (min-height: 501px) {
+    .workspace-grid { display: block; }
+
+    /* Lets the photo stay pinned for the whole workspace, not just its own card */
+    #workspace-container > .viewport-card { display: contents; }
+
+    .canvas-stage {
+        margin: 0 calc(-1 * var(--page-pad));
+        padding: 8px var(--page-pad);
+    }
+
+    .viewport-header { margin-bottom: 8px; }
+
+    .viewport-toolbar {
+        margin: 8px 0 16px;
+        padding-top: 0;
+        border-top: none;
+    }
+
+    .panel-nav {
+        top: var(--photo-height, 0px);
+        margin-left: calc(-1 * var(--page-pad));
+        margin-right: calc(-1 * var(--page-pad));
+        padding-left: var(--page-pad);
+        padding-right: var(--page-pad);
+    }
+}
+
+/* Phone held sideways: photo on the left, tiles on the right */
+@media (max-width: 968px) and (max-height: 500px) {
+    .workspace-grid { grid-template-columns: 1.1fr 1fr; gap: 16px; }
+
+    #workspace-container > .viewport-card {
+        padding: 0;
+        background: none;
+        border: none;
+        box-shadow: none;
+    }
+
+    .canvas-stage { order: -1; }
+    .viewport-header { margin: 8px 0 0; }
+
+    .panel-footer-card {
+        margin-left: 0;
+        margin-right: 0;
+        padding-left: 0;
+        padding-right: 0;
+    }
+}
+
+@media (max-width: 720px) {
+    :root { --page-pad: 16px; }
+
+    .main-container { padding-top: 16px; }
+
+    /* Header: logo and upload on the first row, navigation on the second */
+    .app-header { padding: 10px 0 0; }
+
+    .header-container {
+        flex-wrap: wrap;
+        gap: 6px 12px;
+        padding: 0 var(--page-pad);
+    }
+
+    .header-actions { gap: 8px; }
+
+    .nav-menu {
+        order: 3;
+        width: 100%;
+        gap: 0;
+    }
+
+    .nav-item {
+        flex: 1;
+        text-align: center;
+    }
+
+    .viewport-header { flex-direction: column; align-items: stretch; gap: 10px; }
+    #workspace-room-sub { display: none; }
+
+    .viewport-actions {
+        display: grid;
+        grid-template-columns: repeat(4, 1fr);
+    }
+
+    .action-btn-sm {
+        flex-direction: column;
+        justify-content: center;
+        gap: 4px;
+        padding: 8px 2px;
+        font-size: 11px;
+        white-space: nowrap;
+    }
+
+    .action-btn-sm svg { width: 18px; height: 18px; }
+
+    .viewport-toolbar > * { flex: 1 1 auto; justify-content: center; white-space: nowrap; }
+    #btn-sync-drive { white-space: nowrap; }
+
+    .product-card-brand, .material-brand { font-size: 10px; }
+
+    .hero-grid { gap: 32px; margin-bottom: 48px; }
+    .hero-title { font-size: clamp(36px, 11.5vw, 54px); }
+
+    #screen-quote .viewport-card,
+    #screen-quote .panel-card { padding: 16px !important; } /* the estimate card sets its padding inline */
+
+    .success-box { margin: 16px auto; padding: 32px 20px; }
+}
+
+@media (max-width: 480px) {
+    .logo-mark { display: none; }
+    .logo-text { font-size: 18px; }
+    .header-actions .btn-primary-sm-outline { padding: 8px 12px; }
+}
+
+@media (max-width: 340px) {
+    .label-room { display: none; }
+}
+
+/* Finger-sized controls */
+@media (max-width: 968px), (pointer: coarse) {
+    .action-btn-sm,
+    .toolbar-btn,
+    .btn-primary-sm,
+    .btn-primary-sm-outline,
+    .panel-nav-tab,
+    .surface-toggle-btn,
+    .pattern-btn,
+    .finish-btn,
+    .slab-btn,
+    .calc-type-btn,
+    .boq-format-btn,
+    .style-card-btn,
+    .room-tab,
+    .logo-link { min-height: 44px; }
+
+    .nav-item {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        min-height: 44px;
+    }
+
+    .theme-toggle { width: 44px; height: 44px; flex-shrink: 0; }
+
+    .pattern-selector-grid .pattern-btn { font-size: 12px; }
+
+    .filter-chip { min-height: 40px; padding: 6px 14px; font-size: 12px; }
+
+    #btn-catalog-reset,
+    #btn-sync-drive,
+    .reset-layout-btn,
+    .compare-side-btn,
+    .product-card-apply { min-height: 36px; }
+
+    .reset-layout-btn, .compare-side-btn, .product-card-apply { padding: 6px 12px; font-size: 12px; }
+    .compare-side-toggle { padding: 4px 6px 4px 12px; font-size: 11px; white-space: nowrap; }
+
+    .product-card-like { width: 40px; height: 40px; font-size: 18px; }
+    .copy-icon-btn { min-width: 44px; min-height: 44px; }
+
+    .grout-color-swatches { flex-wrap: wrap; }
+    .grout-swatch { width: 40px; height: 40px; }
+
+    .styled-slider { --thumb: 24px; height: 44px; margin: -10px 0; }
+
+    /* Below 16px, iPhones zoom the whole page in when a field is tapped */
+    .form-input,
+.room-size-input { font-size: 16px; min-height: 44px; }
+    .room-size-reset { min-height: 44px; }
+}
