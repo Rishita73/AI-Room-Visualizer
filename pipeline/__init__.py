@@ -58,7 +58,7 @@ class RoomVisualizerPipeline:
         debug_stages = {}
 
         # Stage 1: Semantic Priors (SegFormer)
-        seg_map, rough_floor = self.segmenter.infer_semantic_map(image_bgr)
+        seg_map, rough_floor, object_chance = self.segmenter.infer_semantic_map(image_bgr)
         if generate_debug:
             debug_stages["1_original"] = image_bgr.copy()
             debug_stages["2_raw_segformer"] = self.segmenter.visualize_mask(image_bgr, rough_floor)
@@ -104,7 +104,7 @@ class RoomVisualizerPipeline:
         )
 
         # Stage 8: 3D Multi-Plane Wall Segmentation & Coordinated Room-Box Geometry
-        clean_wall_mask = self.wall_engine.extract_wall_mask(seg_map, floor_mask=final_floor_mask, depth_map=depth_map, image_bgr=image_bgr)
+        clean_wall_mask = self.wall_engine.extract_wall_mask(seg_map, floor_mask=final_floor_mask, image_bgr=image_bgr, object_chance=object_chance)
         room_box = self.perspective_engine.compute_room_box_geometry(floor_quad, clean_wall_mask, W, H, depth_map=depth_map, floor_mask=final_floor_mask, seg_map=seg_map)
         wall_planes = self.wall_engine.partition_wall_planes(clean_wall_mask, depth_map, W, H, floor_quad=floor_quad, room_box=room_box)
         wall_quads = [p["quad"] for p in wall_planes] if wall_planes else [room_box["back_wall_quad"]]

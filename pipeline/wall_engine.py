@@ -8,16 +8,22 @@ from pipeline.compositor import apply_pbr_finish
 from pipeline.labels import FLOOR, OBJECTS, WALL
 from pipeline.tile_renderer import RoomPlanes
 
+# How sure the room model must be that a white or coloured patch on the wall is a thing, not wall.
+# Clothes and bags hung on a wall score about 0.4; patches of plain wall 0.15 or less.
+MOUNTED_OBJECT_CHANCE = 0.25
+
+
 class WallEngine:
     def __init__(self):
         pass
 
-    def extract_wall_mask(self, seg_map, floor_mask=None, depth_map=None, image_bgr=None):
+    def extract_wall_mask(self, seg_map, floor_mask=None, image_bgr=None, object_chance=None):
         """
         Extracts clean, occlusion-free wall mask.
         Enforces strict mutual exclusivity with floor_mask and preserves doors,
         windows, paintings, TVs, ceilings, and all foreground furniture.
-        Preserves hanging clothes, boxes, footwear, and wall-mounted objects (whiteboard, hooks).
+        Also keeps out things hung on the wall (clothes, bags, boards) that the room model
+        only half recognised. object_chance is the model's own certainty map (see segmentation.py).
         """
         H, W = seg_map.shape[:2]
 
@@ -28,8 +34,10 @@ class WallEngine:
         # Build strict wall occluder mask with protected structural objects only
         occluders = np.isin(seg_map, OBJECTS + [FLOOR]).astype(np.uint8) * 255
 
-        # Preserve wall-mounted objects (whiteboard, hung bags/hangers, switchboards)
-        if image_bgr is not None:
+        # Things hung on the wall that the model called wall: white boards and sheets, or coloured bags and
+        # clothes. A white or blue wall looks just the same, so a patch is only kept out when the model,
+        # too, thinks it may well be a thing. Without that, whole pieces of plain wall were left untiled.
+        if image_bgr is not None and object_chance is not None:
             hsv = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2HSV)
             s_chan = hsv[:, :, 1]
             v_chan = hsv[:, :, 2]
@@ -48,7 +56,9 @@ class WallEngine:
                 h_m = stats_m[lbl, cv2.CC_STAT_HEIGHT]
                 w_m = stats_m[lbl, cv2.CC_STAT_WIDTH]
                 if 50 < area_m < (W * H * 0.15) and y_m > (H * 0.12) and (y_m + h_m) < (H * 0.92) and w_m < (W * 0.45):
-                    occluders[labels_m == lbl] = 255
+                    patch = labels_m == lbl
+                    if float(object_chance[patch].mean()) >= MOUNTED_OBJECT_CHANCE:
+                        occluders[patch] = 255
 
         # Strict Mutual Exclusivity: Zero overlap between floor and wall
         if floor_mask is not None:
@@ -313,7 +323,9 @@ class WallEngine:
         - Contact shadows: 1-2px soft-edged shadow directly above on wall side, and below on floor side.
         - Multiply-blends original room luminance so skirting reacts naturally to lighting.
         - Strictly shields structural objects (door, bed, box, window, hanging clothes) to guarantee 0px diff.
-        - Strictly shields floor pixels: skirting board sits on the wall base and NEVER cuts into floor.
+        - Runs along a straight, smoothed line, so a wavy edge between the floor and wall areas does not
+          make it ragged. It may cover the very edge of the new floor to stay straight, but where the
+          edge strays far from the line (beside furniture), it is left out.
         - If has_floor is False (only wall tiles applied), floor is strictly 100% untouched.
         """
         H, W = image_bgr.shape[:2]
@@ -344,10 +356,23 @@ class WallEngine:
         span_max = int(contact_cols.max())
         span_cols = np.arange(span_min, span_max + 1)
 
-        # Baseline fitted along the true multi-plane wall-floor contact contour across all room corners
+        # The line where wall meets floor is blocky and wavy where the room model was unsure, and dips
+        # down beside things standing against the wall. A skirting board is straight, so it follows a
+        # smooth line through the lower part of each short stretch (so the board covers small bumps of
+        # floor rather than leaving gaps under it), ignoring the dips.
         y_interp = np.interp(span_cols, contact_cols, contact_ys)
-        k_smooth = max(7, (int(W * 0.015) | 1))
-        y_fit = cv2.GaussianBlur(y_interp.reshape(-1, 1), (k_smooth, 1), 0).ravel()
+        k_win = max(5, int(W * 0.08) | 1)
+        padded = np.pad(y_interp, k_win // 2, mode="edge")
+        y_ref = np.percentile(np.lib.stride_tricks.sliding_window_view(padded, k_win), 75, axis=1)
+        sigma = max(2.0, W * 0.02)
+        kernel = np.exp(-0.5 * np.square(np.arange(-int(3 * sigma), int(3 * sigma) + 1) / sigma))
+        y_fit = np.convolve(np.pad(y_ref, len(kernel) // 2, mode="edge"), kernel / kernel.sum(), mode="valid")
+
+        # Only along stretches where the wall really meets the floor, not across gaps such as doorways
+        has_contact = np.zeros(len(span_cols), dtype=np.uint8)
+        has_contact[contact_cols - span_min] = 1
+        gap = max(3, int(W * 0.01))
+        has_contact = cv2.dilate(has_contact.reshape(-1, 1), np.ones((2 * gap + 1, 1), np.uint8)).ravel() > 0
 
         # Pixels per metre at each spot along the bottom of the wall
         _, down, _ = RoomPlanes(geometry).rays(span_cols, y_fit)
@@ -358,26 +383,40 @@ class WallEngine:
         skirting_mask = np.zeros((H, W), dtype=np.uint8)
         bevel_mask = np.zeros((H, W), dtype=np.uint8)
 
+        drawn = np.zeros(len(span_cols), dtype=bool)
         for idx_c, c in enumerate(span_cols):
             y_base = int(round(y_fit[idx_c]))
-            if y_base < 0 or y_base >= H or c < 0 or c >= W:
+            if y_base < 0 or y_base >= H or c < 0 or c >= W or not has_contact[idx_c]:
                 continue
-            # Sits at bottom of wall, rising up into the wall
-            y_bot = y_base
-            y_top = max(0, y_bot - strip_h[idx_c])
+            # Where the edge strays far from the line, a straight board would hang in mid-air or cut
+            # into something, so it is left out there
+            below = y_interp[idx_c] - y_fit[idx_c]
+            if below > max(3.0, 0.6 * strip_h[idx_c]) or -below > max(3.0, 1.5 * strip_h[idx_c]):
+                continue
+            # Sits at bottom of wall, rising up into the wall, and covers any sliver of wall left below the line
+            y_bot = max(y_base, int(round(y_interp[idx_c])))
+            y_top = max(0, y_base - strip_h[idx_c])
 
             skirting_mask[y_top:y_bot + 1, c] = 255
             bevel_mask[y_top:min(y_top + 2, y_bot), c] = 255
+            drawn[idx_c] = True
+
+        # Leave out pieces too short to look like a board
+        min_run = max(5, int(W * 0.02))
+        edges = np.flatnonzero(np.diff(np.concatenate(([0], drawn.astype(np.int8), [0]))))
+        for a, b in zip(edges[::2], edges[1::2]):
+            if b - a < min_run:
+                skirting_mask[:, span_cols[a]:span_cols[b - 1] + 1] = 0
+                bevel_mask[:, span_cols[a]:span_cols[b - 1] + 1] = 0
 
         # Horizontal closure for architectural continuity
         skirting_mask = cv2.morphologyEx(skirting_mask, cv2.MORPH_CLOSE, np.ones((3, 7), np.uint8))
         bevel_mask = cv2.bitwise_and(bevel_mask, skirting_mask)
 
-        # STRICT ARCHITECTURAL FLOOR PROTECTION:
-        # A skirting board is an architectural wall element attached to the base of the wall.
-        # It strictly never overwrites floor pixels!
-        skirting_mask[fm_u8 > 0] = 0
-        bevel_mask[fm_u8 > 0] = 0
+        # The board may cover the edge of a new floor to stay straight, but never a floor left as it was
+        if not has_floor:
+            skirting_mask[fm_u8 > 0] = 0
+            bevel_mask[fm_u8 > 0] = 0
 
         # Structural protection shield (door, bed, box, clothes, window)
         structural_shield = None
@@ -427,5 +466,9 @@ class WallEngine:
 
         if structural_shield is not None:
             out_img[structural_shield] = image_bgr[structural_shield]
+
+        # The soft shadow above the board can spread a pixel onto the floor; a floor left as it was stays exact
+        if not has_floor:
+            out_img[fm_u8 > 0] = image_bgr[fm_u8 > 0]
 
         return np.clip(out_img, 0, 255).astype(np.uint8), (skirting_mask > 0)

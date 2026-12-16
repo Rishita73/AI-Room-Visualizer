@@ -6,6 +6,8 @@ import cv2
 import numpy as np
 from PIL import Image
 
+from .labels import OBJECTS
+
 class SemanticSegmenter:
     def __init__(self, model=None, processor=None, device="cpu"):
         self.model = model
@@ -18,6 +20,8 @@ class SemanticSegmenter:
         Returns:
           - seg_map: (H, W) int32 map of ADE20K semantic IDs
           - rough_floor: (H, W) boolean mask of initial floor candidates (ID 3 = floor, 28 = rug)
+          - object_chance: (H, W) float32, how sure the model is that each spot is a thing in the room
+            rather than wall or floor, from 0 to 1. It is unsure where the answer is wall but a thing is likely.
         """
         H, W = image_bgr.shape[:2]
         if self.model is None or self.processor is None:
@@ -26,7 +30,7 @@ class SemanticSegmenter:
             rough_floor[int(H * 0.55):, :] = True
             seg_map = np.zeros((H, W), dtype=np.int32)
             seg_map[rough_floor] = 3
-            return seg_map, rough_floor
+            return seg_map, rough_floor, np.zeros((H, W), dtype=np.float32)
 
         image_rgb = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2RGB)
         pil_img = Image.fromarray(image_rgb)
@@ -45,7 +49,12 @@ class SemanticSegmenter:
 
         seg_map = cv2.resize(seg_small.astype(np.int32), (W, H), interpolation=cv2.INTER_NEAREST)
         rough_floor = (seg_map == 3) | (seg_map == 28)
-        return seg_map, rough_floor
+
+        # Worked out at the model's own resolution, which is plenty for a smooth map
+        chances = outputs.logits[0].float().softmax(dim=0)
+        object_chance = chances[OBJECTS].sum(dim=0).cpu().numpy().astype(np.float32)
+        object_chance = cv2.resize(object_chance, (W, H), interpolation=cv2.INTER_LINEAR)
+        return seg_map, rough_floor, object_chance
 
     def visualize_mask(self, image_bgr, mask_bool):
         """Creates a green overlay visualization of a mask on the room image."""

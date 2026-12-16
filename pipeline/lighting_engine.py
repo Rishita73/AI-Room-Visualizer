@@ -13,55 +13,113 @@ def _box_filter(im, r):
 
 
 def guided_filter_mono(guide01, src01, r=16, eps=0.005):
-    """
-    Sub-pixel edge-preserving guided filter:
-    Preserves true geometric light/shadow boundaries while removing high-frequency textures and tile seams.
-    """
+    """Edge-preserving smoothing: removes fine texture but keeps the outlines of things."""
     g = guide01.astype(np.float32)
     p = src01.astype(np.float32)
     mean_I = _box_filter(g, r)
     mean_p = _box_filter(p, r)
-    mean_Ip = _box_filter(g * p, r)
-    cov_Ip = mean_Ip - mean_I * mean_p
-    mean_II = _box_filter(g * g, r)
-    var_I = mean_II - mean_I * mean_I
+    cov_Ip = _box_filter(g * p, r) - mean_I * mean_p
+    var_I = _box_filter(g * g, r) - mean_I * mean_I
     a = cov_Ip / (var_I + float(eps))
     b = mean_p - a * mean_I
-    mean_a = _box_filter(a, r)
-    mean_b = _box_filter(b, r)
-    return np.clip(mean_a * g + mean_b, 0.0, 1.0)
+    return np.clip(_box_filter(a, r) * g + _box_filter(b, r), 0.0, 1.0)
+
+
+def _blur_within(values, weights, sigma):
+    """Gaussian blur that only averages where weights > 0, as if nothing else were there."""
+    num = cv2.GaussianBlur(values * weights, (0, 0), sigma)
+    den = cv2.GaussianBlur(weights, (0, 0), sigma)
+    return num / np.maximum(den, 1e-6), den
 
 
 class LightingEngine:
     def __init__(self):
         pass
 
-    def extract_high_fidelity_shading(self, room_bgr, surface_mask=None, r=16, eps=0.005):
+    def surface_light(self, room_bgr, surface_mask, keep_out=None, strength=1.0, outlines=0.0):
         """
-        Extracts normalized room shading from the LAB lightness channel (L) using an edge-preserving
-        guided filter. Strips old surface patterns while preserving macro lighting gradients and shadow contours.
+        How brightly each spot of a surface is lit, from 0 to 1, leaving out the old surface's own pattern.
+
+        The photo's brightness is the light times the old material. Grout lines, marble veins, wood grain
+        or a rug belong to the material: if they were taken for light, they would show through the new
+        tiles. So the light is the surface's usual brightness around each spot, ignoring spots that stand
+        out from it, then smoothed. Broad light from windows and lamps, and shade in corners, stay.
+
+        strength below 1 evens the light out, for surfaces where differences are more often paint or
+        material than light (walls: a dark splashback or a painted feature wall).
+
+        outlines above 0 lets the photo's darker outlines show faintly through the new surface. On walls
+        these are mostly things the room model missed (a mirror frame, a shelf, a switch), which would
+        otherwise vanish under the tiles. Lighter marks, such as marble veins, never show.
+        outlines can also be a map, one value per spot, to show them only in some places.
         """
         H, W = room_bgr.shape[:2]
-        lab = cv2.cvtColor(room_bgr, cv2.COLOR_BGR2LAB)
-        L = lab[:, :, 0].astype(np.float32) / 255.0
-        guide = cv2.cvtColor(room_bgr, cv2.COLOR_BGR2GRAY).astype(np.float32) / 255.0
+        inside_full = surface_mask > 0
+        if keep_out is not None:
+            inside_full &= ~(keep_out > 0)
+        if np.count_nonzero(inside_full) < 100:
+            return np.ones((H, W), dtype=np.float32)
 
-        L_smooth = guided_filter_mono(guide, L, r=r, eps=eps)
-        if surface_mask is not None and np.any(surface_mask > 0):
-            s_px = L_smooth[surface_mask > 0]
-            p95 = float(np.percentile(s_px, 95))
-            shading = np.clip(L_smooth / max(p95, 0.10), 0.10, 1.0)
-        else:
-            p95 = float(np.percentile(L_smooth, 95))
-            shading = np.clip(L_smooth / max(p95, 0.10), 0.10, 1.0)
+        # The light changes slowly, so it is worked out on a small copy, which is many times faster
+        f = min(1.0, 320.0 / max(H, W))
+        size = (max(1, int(round(W * f))), max(1, int(round(H * f))))
+        L_full = cv2.cvtColor(room_bgr, cv2.COLOR_BGR2LAB)[:, :, 0].astype(np.float32) / 255.0
+        L = cv2.resize(L_full, size, interpolation=cv2.INTER_AREA)
+        inside = cv2.resize(inside_full.astype(np.float32), size, interpolation=cv2.INTER_AREA) > 0.5
+        if np.count_nonzero(inside) < 20:
+            return np.ones((H, W), dtype=np.float32)
 
-        return shading.astype(np.float32)
+        sigma = max(3.0, 0.035 * max(size))
+        weights = inside.astype(np.float32)
+        light, _ = _blur_within(L, weights, sigma)
+        for _ in range(3):
+            # Spots far from their neighbourhood's usual brightness count less and less
+            off = L - light
+            spread = 1.4826 * float(np.median(np.abs(off[inside]))) + 0.01
+            weights = inside * np.exp(-np.square(off / (2.0 * spread))).astype(np.float32)
+            light, support = _blur_within(L, weights, sigma)
+
+        # Where little of the surface around a spot could be trusted, use the wider area's light
+        wider, _ = _blur_within(L, inside.astype(np.float32), sigma * 4)
+        trust = np.clip(support / 0.25, 0.0, 1.0)
+        level = light * trust + wider * (1.0 - trust)
+
+        usual = max(float(np.percentile(level[inside], 80)), 0.02)
+        light = np.clip(level / usual, 0.0, 1.0)
+
+        # On a dark surface the brightness differences are mostly reflections, not light, so tone them down
+        light = light ** float(np.clip(usual / 0.4, 0.5, 1.0) * strength)
+        light = cv2.resize(np.clip(light, 0.4, 1.0), (W, H), interpolation=cv2.INTER_LINEAR)
+
+        if np.any(np.asarray(outlines) > 0):
+            gray = cv2.cvtColor(room_bgr, cv2.COLOR_BGR2GRAY).astype(np.float32) / 255.0
+            sharp = guided_filter_mono(gray, L_full, r=14, eps=0.005)
+            level_full = cv2.resize(level, (W, H), interpolation=cv2.INTER_LINEAR)
+            darker = np.clip(sharp / np.maximum(level_full, 1e-3), 0.3, 1.0)
+            light = light * np.power(darker, outlines)
+        return light.astype(np.float32)
+
+    @staticmethod
+    def _just_below(things, reach, spread):
+        """1 right under the things in the photo, fading to 0 at about reach pixels further down."""
+        H, W = things.shape
+        # Worked out at a quarter of the size, which is plenty for a soft fade
+        h, w = max(1, H // 4), max(1, W // 4)
+        small = cv2.resize(things.astype(np.uint8), (w, h), interpolation=cv2.INTER_AREA) > 0
+        rows_below = np.full(w, np.inf, dtype=np.float32)
+        near = np.zeros((h, w), dtype=np.float32)
+        for y in range(h):
+            rows_below = np.where(small[y], 0.0, rows_below + 1.0)
+            near[y] = np.exp(-rows_below * 4.0 / float(reach))
+        # A little to each side too, for legs that splay out
+        k = 2 * max(1, spread // 4) + 1
+        near = cv2.blur(cv2.dilate(near, np.ones((1, k), np.uint8)), (k, 1))
+        return cv2.resize(near, (W, H), interpolation=cv2.INTER_LINEAR)
 
     def compute_advanced_floor_shadows(self, room_bgr, floor_mask, seg_map=None, obstacle_mask=None, wall_mask=None):
         """
         Computes physically realistic, photo-grounded shadow field for the floor:
-        1. Intrinsic shading from original room photo (edge-preserving guided filter on L)
-           - Dynamic light direction, natural penumbras, and real window gradients
+        1. The room's light from the original photo, without the old floor's pattern (surface_light)
         2. Tight, subtle physical contact crease (4-5px max) directly under obstacle bases
         3. Real architectural baseboard crease along the wall junction
         4. Deep bed cavity occlusion only when a real bed is semantically detected
@@ -69,8 +127,13 @@ class LightingEngine:
         H, W = room_bgr.shape[:2]
         fm = (floor_mask > 0) if floor_mask is not None else np.ones((H, W), dtype=bool)
 
-        # 1. Authentic Intrinsic Shading from room photograph
-        floor_shading = self.extract_high_fidelity_shading(room_bgr, fm, r=16, eps=0.005)
+        # 1. The room's light on the floor, without the old floor's pattern. Just below furniture, the
+        # photo's darker outlines still show faintly: thin parts the room model misses, such as table and
+        # chair legs, would otherwise vanish, and the shade right under furniture stays crisp.
+        near_things = 0.0
+        if obstacle_mask is not None and np.any(obstacle_mask):
+            near_things = self._just_below(obstacle_mask > 0, reach=0.06 * H, spread=max(1, int(0.01 * W)))
+        floor_shading = self.surface_light(room_bgr, fm, keep_out=obstacle_mask, outlines=near_things)
         shadow_mult = np.ones((H, W), dtype=np.float32)
 
         # 2. Tight Physical Contact Grounding: ONLY subtle 4-5px crease directly where objects meet the floor
@@ -102,14 +165,14 @@ class LightingEngine:
     def compute_advanced_wall_shadows(self, room_bgr, wall_mask, seg_map=None, obstacle_mask=None, floor_mask=None, corner_x=None):
         """
         Computes physically realistic, photo-grounded shadow field for walls:
-        1. Intrinsic shading from original room photo (edge-preserving guided filter on L)
+        1. The room's light from the original photo, evened out a little, with faint darker outlines (surface_light)
         2. Architectural creases: ceiling seam, floor baseboard crease, vertical corner seam
         3. Hanging clothes / frame shadows only when semantically classified
         """
         H, W = room_bgr.shape[:2]
         wm = (wall_mask > 0) if wall_mask is not None else np.ones((H, W), dtype=bool)
 
-        wall_shading = self.extract_high_fidelity_shading(room_bgr, wm, r=14, eps=0.005)
+        wall_shading = self.surface_light(room_bgr, wm, keep_out=obstacle_mask, strength=0.6, outlines=0.8)
         shadow_mult = np.ones((H, W), dtype=np.float32)
 
         # Semantic casters if seg_map is present
