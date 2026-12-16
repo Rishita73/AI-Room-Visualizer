@@ -747,6 +747,7 @@ async def health_check():
 # ENDPOINT: /api/leads
 # ============================================================
 lead_limit = RateLimit(20, 600, "We've received several requests from you already. Please try again in a few minutes.")
+LEADS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "leads", "quote_leads.jsonl")
 _leads_file_lock = threading.Lock()
 
 
@@ -813,9 +814,8 @@ async def submit_lead(request: Request, lead: LeadRequest, background: Backgroun
 
 
 def _save_lead(record: dict):
-    leads_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "leads")
-    os.makedirs(leads_dir, exist_ok=True)
-    with _leads_file_lock, open(os.path.join(leads_dir, "quote_leads.jsonl"), "a", encoding="utf-8") as f:
+    os.makedirs(os.path.dirname(LEADS_FILE), exist_ok=True)
+    with _leads_file_lock, open(LEADS_FILE, "a", encoding="utf-8") as f:
         f.write(json.dumps(record, ensure_ascii=False) + "\n")
 
 
@@ -840,7 +840,7 @@ def _forward_lead(record: dict):
 # ============================================================
 # This project folder also holds credentials, tokens, customer leads and source code,
 # so only the names listed here are served. Everything else returns 404.
-PUBLIC_FRONTEND = {"index.html", "app.js", "style.css", "assets", "images_templates"}
+PUBLIC_FRONTEND = {"index.html", "app.js", "quote.js", "style.css", "assets", "images_templates"}
 
 
 class PublicFrontendFiles(StaticFiles):

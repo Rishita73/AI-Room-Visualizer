@@ -2415,11 +2415,8 @@ document.addEventListener('DOMContentLoaded', () => {
     // ============================================================
     // PILLAR 3: Contractor-Grade Bill of Quantities (BOQ) Calculator
     // ============================================================
-    const SQFT_PER_M2 = 10.7639;
-    const FT_PER_M = 3.28084;
-    const DOORWAY_FT = 3;             // skirting skips one doorway
-    const TILES_PER_BOX = { '200x1200': 5, '300x600': 8, '600x600': 4, '600x1200': 2 };
-    const CUT_HEAVY_LAYOUTS = ['diagonal', 'diagonal_brick', 'herringbone', 'chevron', 'basketweave', 'windmill'];
+    // The arithmetic itself is in quote.js, where the tests check it
+    const { SQFT_PER_M2, FT_PER_M } = Quote;
 
     // Buttons the customer pressed; null means follow the selected tile and layout,
     // and picking another tile (box) or layout or room (wastage) goes back to that
@@ -2476,7 +2473,6 @@ document.addEventListener('DOMContentLoaded', () => {
         const own = visualizerState.customerSize;
         const size = getRoomSize();
         const failed = visualizerState.roomStatus === 'failed';
-        const round = (v) => Number(v.toFixed(1));
         const result = {
             size,
             measured: size.width > 0 && size.length > 0 && size.height > 0,
@@ -2487,23 +2483,8 @@ document.addEventListener('DOMContentLoaded', () => {
         if (!result.measured) return result;
 
         // Walls seen in the photo; all four (less a door) when the customer gave the size instead
-        const k = roomScaleCorrection();
-        const walls = m ? m.walls : [
-            { runs_along: 'width', openings_sqft: 21 }, { runs_along: 'width', openings_sqft: 0 },
-            { runs_along: 'length', openings_sqft: 0 }, { runs_along: 'length', openings_sqft: 0 },
-        ];
-        walls.forEach(wall => {
-            const gross = size[wall.runs_along] * size.height;
-            result.grossWallSqft += gross;
-            result.openingsSqft += Math.min(gross * 0.6, wall.openings_sqft * k * k);
-        });
-        result.floorSqft = round(size.width * size.length);
-        result.visibleFloorSqft = m ? round(Math.min(result.floorSqft, m.visible_floor_sqft * k * k)) : 0;
-        result.netWallSqft = round(result.grossWallSqft - result.openingsSqft);
-        result.grossWallSqft = round(result.grossWallSqft);
-        result.openingsSqft = round(result.openingsSqft);
-        result.skirtingFt = round(Math.max(0, 2 * (size.width + size.length) - DOORWAY_FT));
-        return result;
+        const walls = m ? m.walls : Quote.FOUR_WALLS;
+        return Object.assign(result, Quote.roomAreas(size, walls, roomScaleCorrection(), m ? m.visible_floor_sqft : 0));
     }
 
     // ---- The quote: one calculation, shown in the BOQ tab, cost review, PDF and lead ----
@@ -2512,19 +2493,11 @@ document.addEventListener('DOMContentLoaded', () => {
         return tileOn(surface) || materialsData[surface === 'wall' ? 1 : 0];
     }
 
-    // How one size of tile is packed: tiles per box and the area a box covers
-    function tileBox(w, h) {
-        const key = `${Math.min(w, h)}x${Math.max(w, h)}`;
-        const tileM2 = (w * h) / 1e6;
-        const tilesPerBox = TILES_PER_BOX[key] || Math.max(1, Math.round(1.44 / tileM2));
-        const sqftPerBox = Number((tileM2 * tilesPerBox * SQFT_PER_M2).toFixed(1));
-        return { key, tilesPerBox, sqftPerBox };
-    }
-
+    // Tiles per box and the area a box covers, for the box size picked or the tile's own size
     function quoteBox(surface) {
-        if (boxChoice) return tileBox(...boxChoice.split('x').map(Number));
+        if (boxChoice) return Quote.tileBox(...boxChoice.split('x').map(Number));
         const mm = parseTileMM(quoteTile(surface).specs);
-        return tileBox(mm.w, mm.h);
+        return Quote.tileBox(mm.w, mm.h);
     }
 
     function quotedSurfaces(surface) {
@@ -2536,49 +2509,15 @@ document.addEventListener('DOMContentLoaded', () => {
         const isWall = name === 'wall';
         const slab = isWall ? visualizerState.wallSlab : visualizerState.slab;
         const layout = isWall ? visualizerState.wallPattern : visualizerState.pattern;
-        return !slab && CUT_HEAVY_LAYOUTS.includes(layout) ? 15 : 10;
+        return Quote.wastagePct(layout, slab);
     }
 
     // surface: 'floor', 'wall' or 'both'
     function calculateEstimate(surface) {
-        const room = getRoomMeasurements();
-        const estimate = { room, surface, wastageText: '', floor: null, wall: null, netSqft: 0, grossSqft: 0, boxes: 0, tiles: 0, tileCost: 0 };
-
-        quotedSurfaces(surface).forEach(name => {
-            const tile = quoteTile(name);
-            const box = quoteBox(name);
-            const wastagePct = quoteWastagePct(name);
-            const net = name === 'wall' ? room.netWallSqft : room.floorSqft;
-            const gross = Math.round(net * (1 + wastagePct / 100));
-            const boxes = Math.ceil(gross / box.sqftPerBox);
-            const part = { tile, box, wastagePct, net, gross, boxes, tiles: boxes * box.tilesPerBox, cost: Math.round(boxes * box.sqftPerBox * tile.price) };
-            estimate[name] = part;
-            estimate.netSqft += part.net;
-            estimate.grossSqft += part.gross;
-            estimate.boxes += part.boxes;
-            estimate.tiles += part.tiles;
-            estimate.tileCost += part.cost;
-        });
-
-        const { floor, wall } = estimate;
-        estimate.wastageText = floor && wall && floor.wastagePct !== wall.wastagePct
-            ? `Floor +${floor.wastagePct}% · Wall +${wall.wastagePct}%`
-            : `+${(floor || wall).wastagePct}%`;
-
-        const netM2 = estimate.netSqft / SQFT_PER_M2;
-        estimate.netSqft = Number(estimate.netSqft.toFixed(1));
-        estimate.adhesiveBags = netM2 > 0 ? Math.ceil(netM2 / 3.5) + 1 : 0;
-        estimate.adhesiveCost = estimate.adhesiveBags * 450;
-        estimate.groutKg = Number((netM2 * 0.14).toFixed(1));
-        estimate.groutCost = Math.round(estimate.groutKg * 120);
-        estimate.skirtingFt = estimate.floor ? room.skirtingFt : 0;
-        estimate.skirtingPcs = Math.ceil((estimate.skirtingFt / FT_PER_M) / 2.4);
-        estimate.skirtingCost = estimate.skirtingPcs * 650;
-        estimate.subtotal = estimate.tileCost + estimate.adhesiveCost + estimate.groutCost + estimate.skirtingCost;
-        estimate.gst = Math.round(estimate.subtotal * 0.18);
-        estimate.shipping = netM2 > 0 ? 1500 : 0;
-        estimate.total = estimate.subtotal + estimate.gst + estimate.shipping;
-        return estimate;
+        const parts = quotedSurfaces(surface).map(name => ({
+            name, tile: quoteTile(name), box: quoteBox(name), wastagePct: quoteWastagePct(name),
+        }));
+        return { ...Quote.estimate(getRoomMeasurements(), parts), surface };
     }
 
     const rupees = (amount) => `₹${amount.toLocaleString('en-IN')}`;

@@ -204,6 +204,23 @@ Run a single server process: the queue, the enquiry limit and the remembered roo
 
 ---
 
+## Tests
+
+The tests check what customers depend on: private files stay hidden, bad photos and enquiries get a clear answer, the server copes when it is busy, a real room photo is measured and tiled, and every quote adds up. The quote tests need [Node.js](https://nodejs.org/) and are skipped without it.
+
+Install the test tool once, then run the tests from the project folder (on macOS or Linux, use `venv/bin/python`):
+
+```bash
+venv\Scripts\python -m pip install -r requirements-dev.txt
+venv\Scripts\python -m pytest
+```
+
+They take under a minute, mostly to load the AI models. Add `-m "not slow"` to skip the one that analyses a real room photo. The tests never contact Google Drive and never write to `leads/`.
+
+Run them before each commit. A failure names what broke, for example `test_private_files_are_not_served[/token.json]`.
+
+---
+
 ## Project Structure
 
 ```text
@@ -238,9 +255,13 @@ buildsy_room_visualizer/
 ├── index.html               # Main visualizer interface
 ├── style.css                # UI styles and responsive layouts
 ├── app.js                   # Frontend controls, canvas, and interactions
+├── quote.js                 # Quote arithmetic: areas, tile boxes, materials and totals
 ├── server.py                # FastAPI web server
 ├── traffic.py               # Queues, limits and upload checks
 ├── requirements.txt         # Project dependencies
+├── requirements-dev.txt     # Extra tools for running the tests
+├── pytest.ini               # Test settings
+├── tests/                   # Automated tests (see Tests above)
 ├── auth_drive.py            # Google Drive authorization script
 ├── run.bat                  # One-click Windows launch script
 ├── .gitignore               # Ignored files list
